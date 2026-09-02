@@ -1,0 +1,19 @@
+.dev-cache/
+.gradle/
+.idea/
+.vs/
+**/build/
+**/bin/
+**/obj/
+**/state/
+**/data/
+**/local.properties
+node_modules/
+dist/
+成果 android apk/
+成果 windows exe/
+*.apk
+*.aab
+*.exe
+*.user
+*.suo
