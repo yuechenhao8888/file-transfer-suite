@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="library/server-transfer-server-library.csproj" />
+  <Project Path="host/server-transfer-server.csproj" />
+  <Project Path="admin/server-transfer-admin.csproj" />
+</Solution>

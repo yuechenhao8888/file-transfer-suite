@@ -6,13 +6,16 @@ plugins {
 android {
     namespace = "xyz.a987168.file"
     compileSdk {
-        version = release(36)
+        version = release(37) {
+            minorApiLevel = 2
+        }
     }
+    buildToolsVersion = "37.0.0"
 
     defaultConfig {
         applicationId = "xyz.a987168.file"
         minSdk = 29
-        targetSdk = 36
+        targetSdk = 37
         versionCode = 1
         versionName = "1.0"
 

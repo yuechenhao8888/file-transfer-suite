@@ -1,0 +1,114 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+
+namespace ServerTransfer.Authority;
+
+public sealed class SshAdminClient
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { PropertyNameCaseInsensitive = true };
+    private readonly TimeSpan _timeout = TimeSpan.FromSeconds(30);
+
+    public async Task InitializeAsync(AuthoritySettings settings, byte[] rootPublicKey, CancellationToken cancellationToken) =>
+        _ = await ExecuteAsync(settings, ["authority", "init", Binary(rootPublicKey)], cancellationToken);
+
+    public async Task ResetAsync(AuthoritySettings settings, byte[] rootPublicKey, CancellationToken cancellationToken) =>
+        _ = await ExecuteAsync(settings, ["authority", "reset", Binary(rootPublicKey)], cancellationToken);
+
+    public async Task<IReadOnlyList<PendingEnrollment>> ListEnrollmentsAsync(AuthoritySettings settings, CancellationToken cancellationToken)
+    {
+        var result = await ExecuteAsync(settings, ["enrollment", "list"], cancellationToken);
+        return Deserialize<List<PendingEnrollment>>(result.StandardOutput);
+    }
+
+    public async Task OpenEnrollmentAsync(AuthoritySettings settings, CancellationToken cancellationToken) =>
+        _ = await ExecuteAsync(settings, ["enrollment", "open"], cancellationToken);
+
+    public async Task CloseEnrollmentAsync(AuthoritySettings settings, CancellationToken cancellationToken) =>
+        _ = await ExecuteAsync(settings, ["enrollment", "close"], cancellationToken);
+
+    public async Task ApproveAsync(AuthoritySettings settings, string enrollmentId, SignedDeviceCertificate certificate, CancellationToken cancellationToken) =>
+        _ = await ExecuteAsync(settings, ["enrollment", "approve", Token(enrollmentId), Binary(certificate.Certificate), Binary(certificate.RootSignature)], cancellationToken);
+
+    public async Task<IReadOnlyList<AuthorizedDevice>> ListDevicesAsync(AuthoritySettings settings, CancellationToken cancellationToken)
+    {
+        var result = await ExecuteAsync(settings, ["device", "list"], cancellationToken);
+        return Deserialize<List<AuthorizedDevice>>(result.StandardOutput);
+    }
+
+    public async Task RenameAsync(AuthoritySettings settings, string deviceId, string name, CancellationToken cancellationToken)
+    {
+        var encodedName = "base64:" + Base64Url.Encode(Encoding.UTF8.GetBytes(name));
+        _ = await ExecuteAsync(settings, ["device", "rename", Token(deviceId), encodedName], cancellationToken);
+    }
+
+    public async Task RevokeAsync(AuthoritySettings settings, string deviceId, CancellationToken cancellationToken) =>
+        _ = await ExecuteAsync(settings, ["device", "revoke", Token(deviceId)], cancellationToken);
+
+    public async Task DeleteAsync(AuthoritySettings settings, string deviceId, CancellationToken cancellationToken) =>
+        _ = await ExecuteAsync(settings, ["device", "delete", Token(deviceId)], cancellationToken);
+
+    private async Task<SshResult> ExecuteAsync(AuthoritySettings settings, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
+    {
+        AuthoritySettingsStore.ValidateConnection(settings.SshTarget, settings.RemoteAdminPath);
+        var start = new ProcessStartInfo
+        {
+            FileName = "ssh.exe",
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        start.ArgumentList.Add("-o"); start.ArgumentList.Add("BatchMode=yes");
+        start.ArgumentList.Add("-o"); start.ArgumentList.Add("ConnectTimeout=10");
+        start.ArgumentList.Add(settings.SshTarget);
+        start.ArgumentList.Add(settings.RemoteAdminPath);
+        foreach (var argument in arguments) start.ArgumentList.Add(Token(argument));
+
+        using var process = new Process { StartInfo = start };
+        try { if (!process.Start()) throw new AuthorityException("无法启动系统 SSH。 "); }
+        catch (System.ComponentModel.Win32Exception exception) { throw new AuthorityException("找不到 Windows 系统 ssh.exe。", exception); }
+
+        var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
+        var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(_timeout);
+        try { await process.WaitForExitAsync(timeout.Token); }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            try { process.Kill(true); } catch (InvalidOperationException) { }
+            throw new AuthorityException("SSH 操作超时。");
+        }
+        var output = (await outputTask).Trim();
+        var error = (await errorTask).Trim();
+        if (process.ExitCode == 64 && arguments.Count >= 2 && arguments[0] == "device" && arguments[1] == "delete") throw new AuthorityException("服务器管理程序尚不支持永久删除，请先更新 server-transfer-admin。");
+        if (process.ExitCode != 0) throw new AuthorityException(MapSshError(error));
+        return new(output, error, process.ExitCode);
+    }
+
+    private static T Deserialize<T>(string json)
+    {
+        try { return JsonSerializer.Deserialize<T>(json, JsonOptions) ?? throw new JsonException(); }
+        catch (JsonException exception) { throw new AuthorityException("服务器管理程序返回了无效数据。", exception); }
+    }
+
+    private static string Binary(byte[] value) => "base64:" + Base64Url.Encode(value);
+
+    private static string Token(string value)
+    {
+        if (string.IsNullOrEmpty(value) || value.Any(character => !(char.IsLetterOrDigit(character) || character is '/' or '.' or '-' or '_' or ':' or '@')))
+            throw new AuthorityException("管理命令包含无效参数。");
+        return value;
+    }
+
+    private static string MapSshError(string error)
+    {
+        if (error.Contains("DEVICE_NOT_REVOKED", StringComparison.Ordinal)) return "请先撤销设备，再执行永久删除。";
+        if (error.Contains("Permission denied", StringComparison.OrdinalIgnoreCase)) return "SSH 身份验证失败。";
+        if (error.Contains("Host key verification failed", StringComparison.OrdinalIgnoreCase)) return "SSH 主机密钥尚未确认或已经变化。";
+        if (error.Contains("Connection refused", StringComparison.OrdinalIgnoreCase)) return "服务器拒绝了 SSH 连接。";
+        if (error.Contains("timed out", StringComparison.OrdinalIgnoreCase)) return "无法连接服务器 SSH。";
+        var firstLine = error.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        return string.IsNullOrWhiteSpace(firstLine) ? "服务器管理操作失败。" : $"服务器管理操作失败：{firstLine}";
+    }
+}

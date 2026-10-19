@@ -1,6 +1,6 @@
 # 文件传输 Windows 版完整说明
 
-> 本文只描述 `FT/windows` 当前代码及其实际引用的三个 Windows 传输库。信息来源是 `.cs`、`.xaml`、`.csproj` 和当前发布产物；不采用本仓库此前任何 MD 中的约束、规划或要求，也不把尚未实现的设想写成既有能力。
+> 本文只描述 `FT/windows` 当前代码及其内部的三个 Windows 传输库。Windows 工程的全部源码、资源和构建配置都在本目录内；删除仓库中 FT 以外的旧测试目录不影响编译。编译仍需 .NET 10 SDK，以及可恢复的 NuGet 运行时包。
 
 ## 1. 软件定位
 
@@ -59,7 +59,7 @@
 | 主程序名称 | `FT.Windows.exe` |
 | 窗口标题 | `文件传输` |
 | 应用图标 | `FT/windows/Assets/Logo.ico`，由根目录 `logo/logo.svg` 生成 |
-| 当前发布文件 | `FT/windows/release/FT.Windows.exe` |
+| 当前正式交付文件 | `FT/成果/FT.Windows.exe`；默认构建输出为 `FT/windows/release/FT.Windows.exe` |
 
 当前发布包含 .NET 10 和 WPF 运行时，生成百兆级单文件 EXE，目标电脑无需另装 .NET。发布目标为 Windows x64，仍需使用运行时支持的 Windows 版本。项目没有显式 PackageReference，但自包含发布需要恢复运行时包；NuGet.Config 使用官方 nuget.org 包源。
 
@@ -82,18 +82,21 @@ FT/windows
 ├─ NetworkEligibilityService.cs           三个入口的最低条件检查
 ├─ LocationService.cs                     仅在资源管理器中定位路径
 ├─ TransferMode.cs                        模式及入口状态模型
+├─ Libraries/ServerTransfer               服务器传输核心源码和项目
+├─ Libraries/TrustedLanTransfer           可信局域网核心源码和项目
+├─ Libraries/WifiDirectTransfer           Wi-Fi Direct 核心源码和项目
 ├─ FT.Windows.csproj                      WPF、项目引用和自包含单文件发布配置
 └─ NuGet.Config                           官方 NuGet 包源
 ```
 
 统一 JSON 的分区读取、进程内同步和原子替换由 `UnifiedSettingsStorage.cs` 提供。统一程序启动时向三套核心注入这一存储；三个旧程序未启用注入，继续读写各自原来的配置文件。
 
-统一项目直接引用三套已有库：
+统一项目直接引用本目录内的三个核心库，不再引用仓库其他目录：
 
 ```text
-server-transfer/windows/library
-trusted-lan-transfer/windows/library
-wifi-direct-transfer/windows/library
+FT/windows/Libraries/ServerTransfer
+FT/windows/Libraries/TrustedLanTransfer
+FT/windows/Libraries/WifiDirectTransfer
 ```
 
 统一程序在 `Sessions` 目录保存三套经过裁剪的会话 ViewModel，不再链接或修改三个旧程序的界面 ViewModel。命令执行、配置文件读写、路径打开和界面映射只保留统一实现。统一层不重新实现三套协议，而是负责：
@@ -1149,17 +1152,17 @@ WPF Dispatcher 出现未处理异常时，软件显示“程序遇到无法恢�
 
 ## 21. 构建与发布
 
-在仓库根目录执行：
+在 `FT/windows` 目录执行；本目录可以单独复制到其他位置编译：
 
 ```powershell
-dotnet restore .\FT\windows\FT.Windows.csproj `
-  --configfile .\FT\windows\NuGet.Config
+dotnet restore .\FT.Windows.csproj `
+  --configfile .\NuGet.Config
 
-dotnet publish .\FT\windows\FT.Windows.csproj `
+dotnet publish .\FT.Windows.csproj `
   -c Release `
   --no-restore `
   --self-contained true `
-  -o .\FT\windows\release
+  -o .\release
 ```
 
 项目文件已经包含：
@@ -1211,7 +1214,7 @@ FT.Windows
    └─ 原 Wi-Fi 恢复和临时目录清理
 ```
 
-统一层依赖底层三套库；底层库不反向依赖统一界面。
+统一层依赖 `Libraries` 内的三套库；底层库不反向依赖统一界面，所有项目引用均在 `FT/windows` 内。主项目排除 `Libraries` 的直接源码编译，由各库项目单独编译，避免嵌套源码和生成文件被重复编译。
 
 ## 23. 当前版本结论
 

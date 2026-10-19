@@ -17,3 +17,5 @@ dist/
 *.exe
 *.user
 *.suo
+/FT/android/app/release/
+/FT/AUDIT_REPORT.md

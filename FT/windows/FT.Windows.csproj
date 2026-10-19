@@ -22,9 +22,10 @@
   </PropertyGroup>
   <ItemGroup>
     <Resource Include="Assets\Logo.ico" />
-    <ProjectReference Include="..\..\server-transfer\windows\library\server-transfer-windows-library.csproj" />
-    <ProjectReference Include="..\..\trusted-lan-transfer\windows\library\trusted-lan-windows-library.csproj" />
-    <ProjectReference Include="..\..\wifi-direct-transfer\windows\library\wifi-direct-windows-library.csproj" />
+    <Compile Remove="Libraries\**\*.cs" />
+    <ProjectReference Include="Libraries\ServerTransfer\server-transfer-windows-library.csproj" />
+    <ProjectReference Include="Libraries\TrustedLanTransfer\trusted-lan-windows-library.csproj" />
+    <ProjectReference Include="Libraries\WifiDirectTransfer\wifi-direct-windows-library.csproj" />
   </ItemGroup>
   <Target Name="RemovePublishedSymbols" AfterTargets="Publish">
     <ItemGroup><PublishedSymbols Include="$(PublishDir)**\*.pdb" /></ItemGroup>
