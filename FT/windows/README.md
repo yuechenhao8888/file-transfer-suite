@@ -27,7 +27,7 @@
 - 无论哪种传输方式，只要文件已经成功落盘，所属临时目录都必须删除。
 - 失败、取消和连接中断时，尽力删除未完成的临时内容，不把半个文件伪装成正常结果。
 - 路径可以点击并在资源管理器中定位，但软件不直接打开收到的文件。
-- Windows 交付物为 Release、win-x64、自包含、单文件 EXE，目标电脑不需要另装 .NET 运行时。
+- Windows 交付物为 Release、自包含的 x64 单文件 EXE，内置 .NET 10 和 WPF 运行时，目标电脑无需另行安装运行时。
 
 ### 2.1 当前代码中不存在的能力
 
@@ -50,22 +50,22 @@
 | --- | --- |
 | UI 技术 | WPF |
 | 语言与运行时 | C# / .NET 10 |
-| 目标框架 | `net10.0-windows10.0.19041.0` |
+| 目标框架 | `net10.0-windows` |
 | 最低目标 Windows API | Windows 10 2004，内部版本 19041 |
 | CPU 架构 | x64 |
 | 构建配置 | Release |
-| 运行时 | 自包含 |
+| 运行时 | 自包含 .NET 10 / WPF |
 | 发布形式 | 单文件 EXE |
 | 主程序名称 | `FT.Windows.exe` |
 | 窗口标题 | `文件传输` |
 | 应用图标 | `FT/windows/Assets/Logo.ico`，由根目录 `logo/logo.svg` 生成 |
-| 当前发布文件 | `FT/windows/release-unified-status/FT.Windows.exe` |
+| 当前发布文件 | `FT/windows/release/FT.Windows.exe` |
 
-当前 EXE 约 165 MB，原因是 .NET 和 WPF 运行时一并包含在单文件中。程序内部包含原生组件时，.NET 可能在启动期间把所需内容释放到系统临时位置；这不等于发布目录需要携带额外文件。
+当前发布包含 .NET 10 和 WPF 运行时，生成百兆级单文件 EXE，目标电脑无需另装 .NET。发布目标为 Windows x64，仍需使用运行时支持的 Windows 版本。项目没有显式 PackageReference，但自包含发布需要恢复运行时包；NuGet.Config 使用官方 nuget.org 包源。
 
 程序清单以当前用户权限启动。可信局域网或 Wi-Fi Direct 首次添加防火墙规则时，可以单独拉起提权辅助流程；主界面本身不要求始终以管理员身份运行。
 
-当前没有数字签名。未建立信誉的 EXE 可能触发 Windows SmartScreen 或安全软件提示，这不代表程序缺少自包含运行时。
+当前没有数字签名。未建立信誉的 EXE 可能触发 Windows SmartScreen 或安全软件提示。
 
 ## 4. 总体架构
 
@@ -82,7 +82,8 @@ FT/windows
 ├─ NetworkEligibilityService.cs           三个入口的最低条件检查
 ├─ LocationService.cs                     仅在资源管理器中定位路径
 ├─ TransferMode.cs                        模式及入口状态模型
-└─ FT.Windows.csproj                      WPF、项目引用和单文件发布配置
+├─ FT.Windows.csproj                      WPF、项目引用和自包含单文件发布配置
+└─ NuGet.Config                           官方 NuGet 包源
 ```
 
 统一 JSON 的分区读取、进程内同步和原子替换由 `UnifiedSettingsStorage.cs` 提供。统一程序启动时向三套核心注入这一存储；三个旧程序未启用注入，继续读写各自原来的配置文件。
@@ -745,7 +746,7 @@ Wi-Fi Direct 主要用于：
 DIRECT-FT-<12 位设备令牌>
 ```
 
-Windows 建网使用 `WiFiDirectAdvertisementPublisher` 的 Legacy Group Owner；加入使用 Native WLAN API。临时网络不提供互联网共享。
+Windows 建网由系统自带 Windows PowerShell 调用 `WiFiDirectAdvertisementPublisher` 的 Legacy Group Owner；C# 项目不引用 Windows SDK NuGet 程序集。加入使用 Native WLAN API。临时网络不提供互联网共享。
 
 ### 12.3 WLAN 网卡占用与恢复
 
@@ -771,7 +772,7 @@ Windows WLAN 在同一物理接口连接新网络时通常会先断开家庭 Wi-
 
 ### 12.4 热点守护子进程
 
-Windows Wi-Fi Direct 热点由同一 EXE 的隐藏子进程持有，而不是由主窗口对象直接持有。主进程和子进程通过命名管道通信，并传递父进程身份。
+Windows Wi-Fi Direct 热点由隐藏的系统 Windows PowerShell 子进程持有，而不是由主窗口对象直接持有。主进程通过标准输入输出发送配置和停止命令。
 
 停止条件包括：
 
@@ -779,10 +780,10 @@ Windows Wi-Fi Direct 热点由同一 EXE 的隐藏子进程持有，而不是由
 - 主窗口关闭；
 - 主进程崩溃；
 - 主进程被单独结束；
-- 命名管道断开；
+- 标准输入管道断开；
 - 关闭超时后由主进程执行兜底终止。
 
-子进程发现父进程不再存在时会调用热点 `Stop()` 并退出。因此创建端即使主界面意外关闭，也不应长期留下本软件创建的热点。
+主进程结束后标准输入管道会关闭，子进程随后调用热点 `Stop()` 并退出。因此创建端即使主界面意外关闭，也不应长期留下本软件创建的热点。
 
 这个保障主要针对创建端热点。加入端若发生无法执行清理代码的硬崩溃，显式恢复原 Wi-Fi 的流程可能没有机会运行，此时需要依赖 Windows 自动重连，或由用户手工选择原网络。
 
@@ -831,7 +832,7 @@ Direct 按 EXE 路径添加程序级防火墙放行规则，网络配置范围�
 
 - 首页只检查网卡存在，不检查真实 Direct 能力。
 - 不同厂商网卡和驱动表现差异很大。
-- 程序不检测或关闭 Windows“移动热点”；如果 `WiFiDirectAdvertisementPublisher` 因当前无线状态启动失败，界面显示底层返回的建网错误。
+- 程序不检测或关闭 Windows“移动热点”；如果系统 Wi-Fi Direct 接口因当前无线状态启动失败，界面显示底层返回的建网错误。
 - VPN、虚拟网卡、网络桥接、安全软件和企业 WLAN 策略都可能干扰扫描、路由或建网。
 - 加入端会暂时失去通过家庭路由器的互联网、服务器和局域网连接。
 - 退出后会主动恢复原 Wi-Fi，但硬崩溃时加入端的恢复不是绝对保证。
@@ -1099,8 +1100,8 @@ WPF Dispatcher 出现未处理异常时，软件显示“程序遇到无法恢�
 - 重解析点拒绝；
 - 临时目录、校验、成功落盘和清理；
 - Direct 原 Wi-Fi 显式恢复；
-- Direct 热点父进程守护；
-- Release、win-x64、自包含、单文件发布。
+- Direct 热点子进程守护；
+- Release、自包含 x64 单文件 EXE，内置 .NET 和 WPF 运行时。
 
 ### 19.2 尚未实现或不保证
 
@@ -1151,9 +1152,12 @@ WPF Dispatcher 出现未处理异常时，软件显示“程序遇到无法恢�
 在仓库根目录执行：
 
 ```powershell
+dotnet restore .\FT\windows\FT.Windows.csproj `
+  --configfile .\FT\windows\NuGet.Config
+
 dotnet publish .\FT\windows\FT.Windows.csproj `
   -c Release `
-  -r win-x64 `
+  --no-restore `
   --self-contained true `
   -o .\FT\windows\release
 ```
@@ -1161,21 +1165,26 @@ dotnet publish .\FT\windows\FT.Windows.csproj `
 项目文件已经包含：
 
 ```xml
-<RuntimeIdentifier>win-x64</RuntimeIdentifier>
 <SelfContained>true</SelfContained>
+<RuntimeIdentifier>win-x64</RuntimeIdentifier>
 <PublishSingleFile>true</PublishSingleFile>
 <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+<EnableSingleFileAnalyzer>false</EnableSingleFileAnalyzer>
+<NuGetAudit>false</NuGetAudit>
+<RestoreConfigFile>$(MSBuildThisFileDirectory)NuGet.Config</RestoreConfigFile>
 <DebugType>None</DebugType>
 <DebugSymbols>false</DebugSymbols>
 ```
 
-发布目标还会删除输出目录中的 `.pdb`。正常交付目录只保留：
+`NuGet.Config` 配置官方 nuget.org 包源；四个参与构建的项目均没有显式 `PackageReference`。首次自包含发布需要恢复对应版本的 .NET 和 WPF 运行时包，离线构建需事先准备这些包。
+
+发布目标还会删除输出目录中的 `.pdb`。正常交付目录只包含：
 
 ```text
 FT.Windows.exe
 ```
 
-`bin` 和 `obj` 是编译中间目录，不是交付物。Debug 构建和普通 `dotnet build` 可能生成程序集、依赖文件、运行时文件以及本地化资源目录；这些内容用于开发和调试，不能代表最终单文件发布结果。
+`bin` 和 `obj` 是编译中间目录，不是交付物。该 EXE 内嵌项目程序集、运行配置和 .NET/WPF 运行时；原生运行库会在启动时自动解压。只需复制 EXE，无需另装 .NET。
 
 ## 22. 源码依赖关系
 

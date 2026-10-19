@@ -2,7 +2,6 @@ using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
-using Windows.Networking.Connectivity;
 
 namespace TrustedLanTransfer.Windows;
 
@@ -10,23 +9,25 @@ public sealed class WifiNetworkService : IDisposable
 {
     public event Action? Changed;
 
-    public WifiNetworkService() => NetworkInformation.NetworkStatusChanged += OnNetworkChanged;
+    public WifiNetworkService() => NetworkChange.NetworkAddressChanged += OnNetworkChanged;
 
     public WifiSnapshot? GetCurrent()
     {
-        var profile = NetworkInformation.GetInternetConnectionProfile();
-        if (profile is null || !profile.IsWlanConnectionProfile || profile.NetworkAdapter is null) return null;
-        var adapterId = profile.NetworkAdapter.NetworkAdapterId;
-        var native = ReadWlan(adapterId);
-        var network = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(item => Guid.TryParse(item.Id, out var id) && id == adapterId);
-        var ssid = string.IsNullOrWhiteSpace(native.Ssid) ? profile.ProfileName : native.Ssid;
-        var gateway = network?.GetIPProperties().GatewayAddresses.FirstOrDefault(item => item.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)?.Address.ToString() ?? "未知";
-        var source = $"{profile.ProfileName}\0{ssid}\0{native.Bssid}\0{gateway}\0{adapterId:D}";
-        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant();
-        return new(key, profile.ProfileName, ssid, native.Bssid, gateway, adapterId);
+        foreach (var network in NetworkInterface.GetAllNetworkInterfaces())
+        {
+            if (network.NetworkInterfaceType != NetworkInterfaceType.Wireless80211 || network.OperationalStatus != OperationalStatus.Up || !Guid.TryParse(network.Id, out var adapterId)) continue;
+            var native = ReadWlan(adapterId);
+            if (string.IsNullOrWhiteSpace(native.ProfileName)) continue;
+            var ssid = string.IsNullOrWhiteSpace(native.Ssid) ? native.ProfileName : native.Ssid;
+            var gateway = network.GetIPProperties().GatewayAddresses.FirstOrDefault(item => item.Address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)?.Address.ToString() ?? "未知";
+            var source = $"{native.ProfileName}\0{ssid}\0{native.Bssid}\0{gateway}\0{adapterId:D}";
+            var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(source))).ToLowerInvariant();
+            return new(key, native.ProfileName, ssid, native.Bssid, gateway, adapterId);
+        }
+        return null;
     }
 
-    private void OnNetworkChanged(object sender) => Changed?.Invoke();
+    private void OnNetworkChanged(object? sender, EventArgs e) => Changed?.Invoke();
 
     private static (string ProfileName, string Ssid, string Bssid) ReadWlan(Guid adapterId)
     {
@@ -66,7 +67,7 @@ public sealed class WifiNetworkService : IDisposable
         }
     }
 
-    public void Dispose() => NetworkInformation.NetworkStatusChanged -= OnNetworkChanged;
+    public void Dispose() => NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
 
     private enum WlanIntfOpcode { CurrentConnection = 7 }
 

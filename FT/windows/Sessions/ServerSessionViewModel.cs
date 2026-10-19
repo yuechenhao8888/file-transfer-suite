@@ -36,7 +36,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     public MainViewModel()
     {
-        _store.DeleteLegacyTransferState();
         _enrollment = new(_store, _identity);
         SendCommand = new(SendAsync, () => !Busy && Connected && TransferItems.Count > 0 && TransferItems.All(item => item.SourcePath is not null) && _pendingIncomingTransferId is null);
         SendMessageCommand = new(SendMessageAsync, () => !Busy && Connected && !string.IsNullOrWhiteSpace(MessageText) && _pendingIncomingTransferId is null);

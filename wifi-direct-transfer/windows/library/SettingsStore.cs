@@ -14,12 +14,14 @@ public sealed class SettingsStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly string _path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "WifiDirectTransfer", "settings.json");
+    public static Func<DirectSettings?>? LoadOverride { get; set; }
+    public static Action<DirectSettings>? SaveOverride { get; set; }
 
     public DirectSettings Load()
     {
         try
         {
-            var settings = (File.Exists(_path) ? JsonSerializer.Deserialize<DirectSettings>(File.ReadAllText(_path), JsonOptions) : null) ?? new();
+            var settings = (LoadOverride?.Invoke() ?? (File.Exists(_path) ? JsonSerializer.Deserialize<DirectSettings>(File.ReadAllText(_path), JsonOptions) : null)) ?? new();
             if (string.IsNullOrWhiteSpace(settings.DeviceName)) settings.DeviceName = Environment.MachineName;
             if (settings.DeviceId.Length != 32 || !settings.DeviceId.All(Uri.IsHexDigit)) settings.DeviceId = Guid.NewGuid().ToString("N");
             if (string.IsNullOrWhiteSpace(settings.InboxPath)) settings.InboxPath = new DirectSettings().InboxPath;
@@ -43,6 +45,11 @@ public sealed class SettingsStore
         if (settings.DeviceName.Length is < 1 or > 100 || settings.DeviceName.Any(char.IsControl)) throw new DirectTransferException("设备名称无效。");
         settings.InboxPath = Path.GetFullPath(settings.InboxPath);
         Directory.CreateDirectory(settings.InboxPath);
+        if (SaveOverride is not null)
+        {
+            SaveOverride(settings);
+            return;
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         var temporary = _path + ".tmp";
         File.WriteAllText(temporary, JsonSerializer.Serialize(settings, JsonOptions));

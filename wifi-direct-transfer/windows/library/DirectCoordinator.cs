@@ -405,12 +405,24 @@ public sealed class DirectCoordinator : IDirectTransferHandler, IAsyncDisposable
         return new(pairId, linkId, peerDeviceId, peerName, peerToken, address, TransferServer.Port);
     }
 
-    public async Task ConfirmPendingPairAsync()
+    public async Task ConfirmPendingPairAsync(string confirmationCode)
     {
         var pending = _pendingPair ?? throw new DirectTransferException("当前没有等待确认的设备。");
+        if (PairAuthentication.ConfirmationCode(pending.Session.LinkId, _settings.DeviceId, pending.Session.PeerDeviceId) != confirmationCode) throw new DirectTransferException("本次配对已失效，请重新核对配对码。");
         pending.LocalConfirmed = true;
         await SendPairConfirmationAsync(pending, _linkLifetime?.Token ?? _lifetime.Token);
         CompletePendingPair();
+    }
+
+    public void CancelPendingPair(string confirmationCode)
+    {
+        var pending = _pendingPair;
+        if (pending is null || PairAuthentication.ConfirmationCode(pending.Session.LinkId, _settings.DeviceId, pending.Session.PeerDeviceId) != confirmationCode) return;
+        _ignoredPeers[pending.Session.PeerToken] = DateTimeOffset.UtcNow.AddSeconds(30);
+        _pendingPair = null;
+        _pairReady?.TrySetCanceled();
+        _linkLifetime?.Cancel();
+        StatusChanged?.Invoke("已取消首次配对");
     }
 
     private void BeginPendingPair(PairSession session)

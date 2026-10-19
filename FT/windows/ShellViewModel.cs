@@ -1,6 +1,6 @@
 using System.Collections.ObjectModel;
+using System.Net.NetworkInformation;
 using System.Windows.Input;
-using Windows.Networking.Connectivity;
 
 namespace FT.Windows;
 
@@ -27,7 +27,7 @@ public sealed class ShellViewModel : ViewModelBase, IAsyncDisposable
         ShowSettingsCommand = new(() => { Settings.Reload(); Page = "settings"; return Task.CompletedTask; }, () => ActiveSession is null);
         RefreshCommand = new(RefreshEligibilityAsync, () => !Checking && ActiveSession is null);
         OpenLocationCommand = new RelayCommand<string>(LocationService.Open);
-        NetworkInformation.NetworkStatusChanged += OnNetworkChanged;
+        NetworkChange.NetworkAddressChanged += OnNetworkChanged;
         _monitorTask = MonitorAsync();
     }
 
@@ -76,7 +76,7 @@ public sealed class ShellViewModel : ViewModelBase, IAsyncDisposable
         catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
     }
 
-    private async void OnNetworkChanged(object sender)
+    private async void OnNetworkChanged(object? sender, EventArgs e)
     {
         if (Interlocked.Exchange(ref _networkRefreshPending, 1) != 0) return;
         try
@@ -116,7 +116,7 @@ public sealed class ShellViewModel : ViewModelBase, IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        NetworkInformation.NetworkStatusChanged -= OnNetworkChanged;
+        NetworkChange.NetworkAddressChanged -= OnNetworkChanged;
         _lifetime.Cancel();
         var session = ActiveSession;
         ActiveSession = null;

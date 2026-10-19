@@ -56,6 +56,8 @@ public sealed class ApiException(string code, int statusCode) : ClientException(
         "TRANSFER_TOO_LARGE" or "PAYLOAD_TOO_LARGE" => "任务超过20GB",
         "INSUFFICIENT_STORAGE" => "服务器空间不足",
         "TRANSFER_EXPIRED" => "传输已超时",
+        "TRANSFER_NOT_FOUND" => "传输任务已结束或被取消",
+        "TRANSFER_REPLACED" => "传输任务已被替换",
         "UNAUTHORIZED" or "FORBIDDEN" or "AUTHORITY_NOT_INITIALIZED" or "ENROLLMENT_CLOSED" => "授权失败",
         _ => "传输失败"
     };

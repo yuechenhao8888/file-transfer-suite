@@ -1,50 +1,84 @@
 using System.Diagnostics;
-using System.IO.Pipes;
 using System.Text;
 using System.Text.Json;
-using Windows.Devices.WiFiDirect;
-using Windows.Foundation;
 
 namespace WifiDirectTransfer.Windows;
 
 public sealed class WifiDirectHost : IAsyncDisposable
 {
-    private Process? _agent;
-    private NamedPipeServerStream? _pipe;
-    private StreamReader? _reader;
-    private StreamWriter? _writer;
+    private const string HostScript = """
+        $ErrorActionPreference = 'Stop'
+        [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
+        [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+        $publisher = $null
+        try {
+            $profileJson = [Console]::In.ReadLine()
+            if ([string]::IsNullOrWhiteSpace($profileJson)) { throw 'INVALID_PROFILE' }
+            $profile = $profileJson | ConvertFrom-Json
+            $publisher = [Windows.Devices.WiFiDirect.WiFiDirectAdvertisementPublisher,Windows.Devices.WiFiDirect,ContentType=WindowsRuntime]::new()
+            $publisher.Advertisement.IsAutonomousGroupOwnerEnabled = $true
+            $publisher.Advertisement.LegacySettings.IsEnabled = $true
+            $publisher.Advertisement.LegacySettings.Ssid = [string]$profile.ssid
+            $publisher.Advertisement.LegacySettings.Passphrase.Password = [string]$profile.password
+            $publisher.Start()
+            $deadline = [DateTime]::UtcNow.AddSeconds(30)
+            while ($publisher.Status.ToString() -eq 'Created' -and [DateTime]::UtcNow -lt $deadline) { Start-Sleep -Milliseconds 100 }
+            if ($publisher.Status.ToString() -ne 'Started') { throw ('STATUS_' + $publisher.Status.ToString()) }
+            [Console]::Out.WriteLine('STARTED')
+            [Console]::Out.Flush()
+            $stop = [Console]::In.ReadLineAsync()
+            while (-not $stop.IsCompleted -and $publisher.Status.ToString() -ne 'Aborted') { Start-Sleep -Milliseconds 200 }
+        }
+        catch {
+            [Console]::Out.WriteLine('ERROR:' + $_.Exception.Message)
+            [Console]::Out.Flush()
+            exit 4
+        }
+        finally {
+            if ($null -ne $publisher) {
+                try { $publisher.Stop() } catch {}
+                Start-Sleep -Milliseconds 300
+            }
+        }
+        """;
+
+    private Process? _process;
 
     public async Task StartAsync(WifiProfile profile, CancellationToken cancellationToken)
     {
-        if (_agent is not null) throw new InvalidOperationException("临时网络已经启动。");
-        var executable = Environment.ProcessPath ?? throw new DirectTransferException("无法取得当前程序路径。");
-        var pipeName = $"wifi-direct-host-{Guid.NewGuid():N}";
-        var pipe = new NamedPipeServerStream(pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-        var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
-        start.ArgumentList.Add(WifiDirectHostAgent.Command);
-        start.ArgumentList.Add(Environment.ProcessId.ToString());
-        start.ArgumentList.Add(pipeName);
-        var agent = Process.Start(start) ?? throw new DirectTransferException("无法启动热点守护进程。");
-        _agent = agent;
-        _pipe = pipe;
+        if (_process is not null) throw new InvalidOperationException("临时网络已经启动。");
+        var executable = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
+        if (!File.Exists(executable)) throw new DirectTransferException("Windows PowerShell 不可用，无法创建 Wi-Fi Direct 网络。");
+        var start = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            WindowStyle = ProcessWindowStyle.Hidden,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = new UTF8Encoding(false),
+            StandardErrorEncoding = new UTF8Encoding(false)
+        };
+        start.ArgumentList.Add("-NoLogo");
+        start.ArgumentList.Add("-NoProfile");
+        start.ArgumentList.Add("-NonInteractive");
+        start.ArgumentList.Add("-EncodedCommand");
+        start.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(HostScript)));
+        var process = Process.Start(start) ?? throw new DirectTransferException("无法启动 Wi-Fi Direct 系统进程。");
+        _process = process;
         try
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeout.CancelAfter(TimeSpan.FromSeconds(60));
-            await pipe.WaitForConnectionAsync(timeout.Token);
-            _reader = new StreamReader(pipe, Encoding.UTF8, false, 1024, true);
-            _writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, true) { AutoFlush = true };
-            await _writer.WriteLineAsync(JsonSerializer.Serialize(profile).AsMemory(), timeout.Token);
-            var response = await _reader.ReadLineAsync(timeout.Token);
+            timeout.CancelAfter(TimeSpan.FromSeconds(45));
+            await process.StandardInput.WriteLineAsync(JsonSerializer.Serialize(profile).AsMemory(), timeout.Token);
+            await process.StandardInput.FlushAsync(timeout.Token);
+            var response = await process.StandardOutput.ReadLineAsync(timeout.Token);
             if (response != "STARTED")
             {
-                if (response is null)
-                {
-                    try { await agent.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(2), cancellationToken); } catch (Exception) { }
-                    var exit = agent.HasExited ? agent.ExitCode.ToString() : "未知";
-                    throw new DirectTransferException($"热点守护进程提前退出，代码 {exit}。");
-                }
-                throw new DirectTransferException($"无法创建 Wi-Fi Direct 网络：{response}");
+                var error = response?.StartsWith("ERROR:", StringComparison.Ordinal) == true ? response[6..] : "系统进程未返回启动状态。";
+                throw new DirectTransferException($"无法创建 Wi-Fi Direct 网络：{error}");
             }
         }
         catch
@@ -56,92 +90,23 @@ public sealed class WifiDirectHost : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        var agent = _agent;
-        _agent = null;
-        try { if (_writer is not null) await _writer.WriteLineAsync("STOP"); } catch (Exception) { }
-        _writer?.Dispose();
-        _reader?.Dispose();
-        _pipe?.Dispose();
-        _writer = null;
-        _reader = null;
-        _pipe = null;
-        if (agent is null) return;
+        var process = _process;
+        _process = null;
+        if (process is null) return;
         try
         {
-            if (!agent.HasExited) await agent.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
-        }
-        catch (TimeoutException)
-        {
-            try { agent.Kill(); } catch (Exception) { }
-        }
-        finally { agent.Dispose(); }
-    }
-}
-
-public static class WifiDirectHostAgent
-{
-    public const string Command = "--wifi-direct-host-agent";
-
-    public static bool CanHandle(string[] args) => args.Length == 3 && args[0] == Command && int.TryParse(args[1], out _) && !string.IsNullOrWhiteSpace(args[2]);
-
-    public static async Task<int> RunAsync(string[] args)
-    {
-        if (!CanHandle(args) || !int.TryParse(args[1], out var parentId)) return 2;
-        WiFiDirectAdvertisementPublisher? publisher = null;
-        TypedEventHandler<WiFiDirectAdvertisementPublisher, WiFiDirectAdvertisementPublisherStatusChangedEventArgs>? handler = null;
-        try
-        {
-            using var parent = Process.GetProcessById(parentId);
-            await using var pipe = new NamedPipeClientStream(".", args[2], PipeDirection.InOut, PipeOptions.Asynchronous);
-            using var connectTimeout = new CancellationTokenSource(TimeSpan.FromSeconds(45));
-            await pipe.ConnectAsync(connectTimeout.Token);
-            using var reader = new StreamReader(pipe, Encoding.UTF8, false, 1024, true);
-            await using var writer = new StreamWriter(pipe, new UTF8Encoding(false), 1024, true) { AutoFlush = true };
-            try
+            if (!process.HasExited)
             {
-                var profileJson = await reader.ReadLineAsync(connectTimeout.Token);
-                var profile = profileJson is null ? null : JsonSerializer.Deserialize<WifiProfile>(profileJson);
-                if (profile is null) { await writer.WriteLineAsync("INVALID_PROFILE"); return 3; }
-                publisher = new WiFiDirectAdvertisementPublisher();
-                publisher.Advertisement.IsAutonomousGroupOwnerEnabled = true;
-                publisher.Advertisement.LegacySettings.IsEnabled = true;
-                publisher.Advertisement.LegacySettings.Ssid = profile.Ssid;
-                publisher.Advertisement.LegacySettings.Passphrase.Password = profile.Password;
-                var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                var aborted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                handler = (_, eventArgs) =>
-                {
-                    if (eventArgs.Status == WiFiDirectAdvertisementPublisherStatus.Started) started.TrySetResult();
-                    else if (eventArgs.Status == WiFiDirectAdvertisementPublisherStatus.Aborted)
-                    {
-                        var exception = new DirectTransferException(eventArgs.Error.ToString());
-                        started.TrySetException(exception);
-                        aborted.TrySetResult();
-                    }
-                };
-                publisher.StatusChanged += handler;
-                publisher.Start();
-                await started.Task.WaitAsync(TimeSpan.FromSeconds(30));
-                await writer.WriteLineAsync("STARTED");
-                var command = reader.ReadLineAsync();
-                await Task.WhenAny(command, parent.WaitForExitAsync(), aborted.Task);
-                return 0;
-            }
-            catch (Exception exception)
-            {
-                try { await writer.WriteLineAsync($"{exception.GetType().Name}: {exception.Message}"); } catch (Exception) { }
-                return 4;
+                await process.StandardInput.WriteLineAsync("STOP");
+                await process.StandardInput.FlushAsync();
+                process.StandardInput.Close();
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
             }
         }
-        catch (Exception) { return 5; }
-        finally
+        catch (Exception)
         {
-            if (publisher is not null)
-            {
-                publisher.Stop();
-                if (handler is not null) publisher.StatusChanged -= handler;
-                await Task.Delay(300);
-            }
+            try { if (!process.HasExited) process.Kill(true); } catch (Exception) { }
         }
+        finally { process.Dispose(); }
     }
 }

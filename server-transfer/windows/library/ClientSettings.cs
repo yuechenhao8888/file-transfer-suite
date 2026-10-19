@@ -22,6 +22,8 @@ public sealed class ClientSettingsStore
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web) { WriteIndented = true };
     private readonly string _path;
+    public static Func<ClientSettings?>? LoadOverride { get; set; }
+    public static Action<ClientSettings>? SaveOverride { get; set; }
 
     public ClientSettingsStore()
     {
@@ -31,11 +33,9 @@ public sealed class ClientSettingsStore
 
     public ClientSettings Load()
     {
-        if (!File.Exists(_path)) return new ClientSettings();
-
         try
         {
-            var settings = JsonSerializer.Deserialize<ClientSettings>(File.ReadAllText(_path), JsonOptions) ?? new ClientSettings();
+            var settings = LoadOverride?.Invoke() ?? (File.Exists(_path) ? JsonSerializer.Deserialize<ClientSettings>(File.ReadAllText(_path), JsonOptions) : null) ?? new ClientSettings();
             if (string.IsNullOrWhiteSpace(settings.InboxPath)) settings.InboxPath = ClientSettings.DefaultInboxPath();
             return settings;
         }
@@ -45,6 +45,11 @@ public sealed class ClientSettingsStore
     public void Save(ClientSettings settings)
     {
         Validate(settings);
+        if (SaveOverride is not null)
+        {
+            SaveOverride(settings);
+            return;
+        }
         Directory.CreateDirectory(Path.GetDirectoryName(_path)!);
         var temporary = _path + ".tmp";
         File.WriteAllText(temporary, JsonSerializer.Serialize(settings, JsonOptions));

@@ -39,7 +39,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
         _coordinator.IncomingCompleted += _ => Ui(() => Status = "接收完成");
         _coordinator.TextReceived += value => Ui(() => { MessageText = value; Status = "已接收文字"; Progress = 100; });
         _coordinator.IncomingTransferStateChanged += active => Ui(() => { Busy = active; if (active) ResetSpeed(); });
-        _coordinator.PairConfirmationRequired += (name, code) => Ui(() => _ = ShowPairConfirmationAsync(name, code));
+        _coordinator.PairConfirmationRequired += (name, code) => Application.Current?.Dispatcher.InvokeAsync(() => _ = ShowPairConfirmationAsync(name, code));
     }
 
     public ObservableCollection<TransferItemView> TransferItems { get; } = [];
@@ -107,9 +107,11 @@ public sealed class MainViewModel : INotifyPropertyChanged, IAsyncDisposable
 
     private async Task ShowPairConfirmationAsync(string deviceName, string code)
     {
+        if (_lifetime.IsCancellationRequested) return;
         var result = MessageBox.Show($"设备：{deviceName}\n\n请确认另一台电脑显示的数字也是：\n\n{code}", "确认首次配对", MessageBoxButton.OKCancel, MessageBoxImage.Information);
-        if (result != MessageBoxResult.OK) { Status = "已取消首次配对"; return; }
-        try { await _coordinator.ConfirmPendingPairAsync(); Status = "本机已确认，正在等待对端"; }
+        if (_lifetime.IsCancellationRequested) return;
+        if (result != MessageBoxResult.OK) { _coordinator.CancelPendingPair(code); return; }
+        try { await _coordinator.ConfirmPendingPairAsync(code); Status = _coordinator.CurrentPair is null ? "本机已确认，正在等待对端" : "可以发送文件或文字"; }
         catch (Exception exception) { Status = "确认配对失败：" + exception.Message; }
     }
 

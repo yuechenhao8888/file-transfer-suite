@@ -94,7 +94,7 @@ public sealed class TransferEngine(ServerApi api, ClientSettings settings, Ident
             await api.PutPeerHandshakeAsync(transferId, CryptoCodec.Serialize(response), cancellationToken);
             using var keys = CryptoCodec.DeriveTransferKeys(ephemeral, senderHandshake, transferId, transfer.SenderDeviceId, settings.DeviceId!);
 
-            var encryptedManifest = await PollAsync(() => api.GetManifestAsync(transferId, cancellationToken), cancellationToken);
+            var encryptedManifest = await PollAsync(transferId, token => api.GetManifestAsync(transferId, token), cancellationToken);
             var manifestBytes = CryptoCodec.DecryptBlob(keys.Manifest, encryptedManifest, CryptoCodec.BlobAad("manifest", transferId));
             var manifest = CryptoCodec.Deserialize<ManifestDocument>(manifestBytes);
             FilePlanBuilder.ValidateReceivedManifest(manifest, transfer.TotalBytes, transfer.TotalChunks);
@@ -102,7 +102,7 @@ public sealed class TransferEngine(ServerApi api, ClientSettings settings, Ident
             string? receivedMessage = null;
             if (isMessage)
             {
-                var encrypted = await PollAsync(() => api.GetChunkAsync(transferId, 0, cancellationToken), cancellationToken);
+                var encrypted = await PollAsync(transferId, token => api.GetChunkAsync(transferId, 0, token), cancellationToken);
                 var plaintext = CryptoCodec.DecryptChunk(keys.Content, noncePrefix, transferId, transfer.SenderDeviceId, settings.DeviceId!, 0, encrypted, checked((int)transfer.TotalBytes), transfer.TotalChunks);
                 try { receivedMessage = new UTF8Encoding(false, true).GetString(plaintext); }
                 catch (DecoderFallbackException exception) { throw new ClientException("文字消息编码无效。", exception); }
@@ -130,7 +130,7 @@ public sealed class TransferEngine(ServerApi api, ClientSettings settings, Ident
                     {
                         var index = entry.FirstChunk + offset;
                         var length = (int)Math.Min(FilePlanBuilder.ChunkSize, entry.Size - (long)offset * FilePlanBuilder.ChunkSize);
-                        var encrypted = await PollAsync(() => api.GetChunkAsync(transferId, index, cancellationToken), cancellationToken);
+                        var encrypted = await PollAsync(transferId, token => api.GetChunkAsync(transferId, index, token), cancellationToken);
                         var plaintext = CryptoCodec.DecryptChunk(keys.Content, noncePrefix, transferId, transfer.SenderDeviceId, settings.DeviceId!, index, encrypted, length, transfer.TotalChunks);
                         await output.WriteAsync(plaintext, cancellationToken);
                         completedBytes += plaintext.Length; completedChunks++;
@@ -141,7 +141,7 @@ public sealed class TransferEngine(ServerApi api, ClientSettings settings, Ident
                 File.SetLastWriteTimeUtc(destination, entry.LastModified.UtcDateTime);
             }
 
-            var encryptedCommit = await PollAsync(() => api.GetCommitAsync(transferId, cancellationToken), cancellationToken);
+            var encryptedCommit = await PollAsync(transferId, token => api.GetCommitAsync(transferId, token), cancellationToken);
             var commit = CryptoCodec.Deserialize<CommitDocument>(CryptoCodec.DecryptBlob(keys.Commit, encryptedCommit, CryptoCodec.BlobAad("commit", transferId)));
             if (commit.Version != 2 || commit.TotalBytes != transfer.TotalBytes || commit.TotalChunks != transfer.TotalChunks || completedBytes != transfer.TotalBytes || completedChunks != transfer.TotalChunks)
                 throw new ClientException("文件完整性验证失败。");
@@ -201,9 +201,45 @@ public sealed class TransferEngine(ServerApi api, ClientSettings settings, Ident
         }
     }
 
-    private static async Task<T> PollAsync<T>(Func<Task<T>> action, CancellationToken cancellationToken)
+    private async Task<T> PollAsync<T>(string transferId, Func<CancellationToken, Task<T>> action, CancellationToken cancellationToken)
     {
-        while (true) { try { return await action(); } catch (ApiException exception) when (exception.StatusCode == 404) { await Task.Delay(500, cancellationToken); } }
+        using var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var sync = new object();
+        var listening = true;
+        string? terminalCode = null;
+        void OnEvent(ServerEventMessage message)
+        {
+            var code = message.Type switch { "transfer.deleted" => "TRANSFER_NOT_FOUND", "transfer.expired" => "TRANSFER_EXPIRED", "transfer.replaced" => "TRANSFER_REPLACED", _ => null };
+            if (code is null || !message.Data.TryGetProperty("transferId", out var id) || id.GetString() != transferId) return;
+            lock (sync)
+            {
+                if (!listening) return;
+                terminalCode = code;
+                waiting.Cancel();
+            }
+        }
+        api.EventReceived += OnEvent;
+        try
+        {
+            while (true)
+            {
+                waiting.Token.ThrowIfCancellationRequested();
+                try { return await action(waiting.Token); }
+                catch (ApiException exception) when (exception.StatusCode == 404 && exception.Code is "PAYLOAD_NOT_FOUND" or "COMMIT_NOT_FOUND")
+                {
+                    await Task.Delay(500, waiting.Token);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && terminalCode is not null)
+        {
+            throw new ApiException(terminalCode, terminalCode == "TRANSFER_EXPIRED" ? 410 : terminalCode == "TRANSFER_REPLACED" ? 409 : 404);
+        }
+        finally
+        {
+            lock (sync) listening = false;
+            api.EventReceived -= OnEvent;
+        }
     }
 
     private static IReadOnlyList<string> FinalizeReceive(string temporary, string inbox, IReadOnlyList<string> topLevel)
