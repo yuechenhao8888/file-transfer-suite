@@ -1,0 +1,5 @@
+<Solution>
+  <Project Path="core/FT.Windows.Core.csproj" />
+  <Project Path="app/FT.Windows.csproj" />
+  <Project Path="tests/FT.Windows.Tests.csproj" />
+</Solution>
