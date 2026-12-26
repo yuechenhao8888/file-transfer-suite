@@ -18,7 +18,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -43,12 +42,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.tttlab.filetransfer.R
 import com.tttlab.filetransfer.core.transport.ConnectionState
 import com.tttlab.filetransfer.core.transport.PairConfirmationRequest
 import com.tttlab.filetransfer.core.transport.TransferItemStatus
@@ -91,10 +92,10 @@ fun TransferScreen(
 ) {
     val context = LocalContext.current
     val modeTitle = when (state.activeMode) {
-        TransferMode.Server -> "服务器传输"
-        TransferMode.TrustedLan -> "可信局域网"
+        TransferMode.Server -> stringResource(R.string.server_mode)
+        TransferMode.TrustedLan -> stringResource(R.string.lan_mode)
         TransferMode.WifiDirect -> "Wi-Fi Direct"
-        null -> "传输"
+        null -> stringResource(R.string.transfer)
     }
     val modeReady = state.activeMode?.let {
         BackgroundLifecyclePolicy.isModeReady(
@@ -123,32 +124,32 @@ fun TransferScreen(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onBack) { Text("返回") }
+            TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
             Text(
                 text = modeTitle,
                 style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.weight(1f),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                maxLines = 2
             )
             Spacer(modifier = Modifier.width(6.dp))
-            StatusPill(state.connectionState, shortPillLabel)
+            Box(modifier = Modifier.weight(1f), contentAlignment = Alignment.CenterEnd) {
+                StatusPill(state.connectionState, shortPillLabel)
+            }
             Spacer(modifier = Modifier.width(8.dp))
         }
 
         if (state.connectionState == ConnectionState.Error || state.connectionState == ConnectionState.Disconnected) {
             val missingLocalNet = state.activeMode == TransferMode.TrustedLan && !hasLocalNetworkPermission
             val reason = if (missingLocalNet) {
-                "缺少本地网络权限"
+                stringResource(R.string.local_permission)
             } else {
-                state.statusDetail.takeIf { it.isNotBlank() && it != "未连接" } ?: "连接已断开"
+                state.statusDetail?.resolve() ?: stringResource(R.string.connection_lost)
             }
             InlineStatusBanner(
                 message = reason,
                 actionLabel = when {
-                    missingLocalNet -> "去授权"
-                    modeReady -> "重新连接"
-                    else -> "去设置"
+                    missingLocalNet -> stringResource(R.string.grant_access)
+                    modeReady -> stringResource(R.string.reconnect)
+                    else -> stringResource(R.string.go_settings)
                 },
                 onAction = when {
                     missingLocalNet -> onRequestLocalNetworkPermission
@@ -220,7 +221,7 @@ private fun FilesTabContent(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "选择文件或文件夹发送，对端发来的内容会自动保存",
+                    text = stringResource(R.string.empty_files),
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary,
                     textAlign = TextAlign.Center
@@ -266,11 +267,9 @@ private fun FilesTabContent(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "${prog.stage} · ${formatBytes(prog.completedBytes)} / ${formatBytes(prog.totalBytes)}",
+                                text = stringResource(R.string.progress_detail, prog.stage.resolve(), formatBytes(prog.completedBytes), formatBytes(prog.totalBytes)),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
@@ -301,28 +300,33 @@ private fun FilesTabContent(
                 ) {
                     OutlinedButton(
                         onClick = onPickFiles,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
-                    ) { Text("选文件", maxLines = 1) }
+                    ) { Text(stringResource(R.string.add_files), maxLines = 1) }
                     OutlinedButton(
                         onClick = onPickFolder,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
                         modifier = Modifier.weight(1f)
-                    ) { Text("选文件夹", maxLines = 1) }
+                    ) { Text(stringResource(R.string.add_folder), maxLines = 1) }
                     if (state.isTransferring) {
                         Button(
                             onClick = onCancelTransfer,
                             colors = ButtonDefaults.buttonColors(containerColor = ErrorRed),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
                             modifier = Modifier.weight(1f)
-                        ) { Text("取消", maxLines = 1) }
+                        ) { Text(stringResource(R.string.cancel), maxLines = 1) }
                     } else {
                         Button(
                             onClick = onSendFiles,
                             enabled = canSend && pendingCount > 0,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 10.dp),
                             modifier = Modifier.weight(1f)
-                        ) { Text(if (pendingCount > 0) "发送($pendingCount)" else "发送", maxLines = 1) }
+                        ) {
+                            Text(
+                                text = if (pendingCount > 0) stringResource(R.string.send_count, pendingCount) else stringResource(R.string.send),
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
             }
@@ -348,7 +352,7 @@ private fun TextTabContent(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "暂无收到的文字",
+                    text = stringResource(R.string.empty_text),
                     style = MaterialTheme.typography.bodyMedium,
                     color = TextSecondary
                 )
@@ -379,16 +383,14 @@ private fun TextTabContent(
                                     text = "${msg.senderName} · ${formatTime(msg.receivedAtEpochMs)}",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = TextSecondary,
-                                    modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    modifier = Modifier.weight(1f)
                                 )
                                 TextButton(
                                     onClick = { copyToClipboard(context, msg.text) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                                     modifier = Modifier.height(28.dp)
                                 ) {
-                                    Text("复制", style = MaterialTheme.typography.labelSmall)
+                                    Text(stringResource(R.string.copy), style = MaterialTheme.typography.labelSmall)
                                 }
                             }
                             SelectionContainer {
@@ -418,7 +420,7 @@ private fun TextTabContent(
                 OutlinedTextField(
                     value = state.textDraft,
                     onValueChange = onTextDraftChange,
-                    placeholder = { Text("输入文字") },
+                    placeholder = { Text(stringResource(R.string.type_text)) },
                     minLines = 1,
                     maxLines = 4,
                     singleLine = false,
@@ -429,7 +431,7 @@ private fun TextTabContent(
                     enabled = canSend && state.textDraft.isNotBlank(),
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
                 ) {
-                    Text("发送")
+                    Text(stringResource(R.string.send))
                 }
             }
         }
@@ -443,11 +445,11 @@ private fun CompactFileRow(
     onRemove: () -> Unit
 ) {
     val (statusLabel, statusColor) = when (item.status) {
-        TransferItemStatus.Pending -> "待发送" to TextSecondary
-        TransferItemStatus.Active -> "传输中" to BrandBlue
-        TransferItemStatus.Completed -> "已完成" to ReadyGreen
-        TransferItemStatus.Failed -> "已失败" to ErrorRed
-        TransferItemStatus.Cancelled -> "已取消" to WarnAmber
+        TransferItemStatus.Pending -> stringResource(R.string.queued) to TextSecondary
+        TransferItemStatus.Active -> stringResource(R.string.transferring) to BrandBlue
+        TransferItemStatus.Completed -> stringResource(R.string.completed) to ReadyGreen
+        TransferItemStatus.Failed -> stringResource(R.string.failed) to ErrorRed
+        TransferItemStatus.Cancelled -> stringResource(R.string.cancelled) to WarnAmber
     }
     Row(
         modifier = Modifier
@@ -457,14 +459,14 @@ private fun CompactFileRow(
     ) {
         Column(modifier = Modifier.weight(1f)) {
             Text(
-                text = item.name,
+                text = item.name.ifEmpty { stringResource(R.string.unnamed) },
                 style = MaterialTheme.typography.bodyMedium,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    text = item.sizeBytes?.let(::formatBytes) ?: "文件夹",
+                    text = item.sizeBytes?.let(::formatBytes) ?: stringResource(R.string.folder),
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
@@ -480,7 +482,7 @@ private fun CompactFileRow(
                 onClick = onRemove,
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
             ) {
-                Text("移除", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                Text(stringResource(R.string.remove), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
             }
         }
     }
@@ -502,14 +504,14 @@ private fun SegmentedTabBar(
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         SegmentItem(
-            label = if (fileBadgeCount > 0) "文件 ($fileBadgeCount)" else "文件",
+            label = if (fileBadgeCount > 0) stringResource(R.string.files_count, fileBadgeCount) else stringResource(R.string.files),
             selected = selectedTab == TransferTab.Files,
             badgeCount = 0,
             onClick = { onSelectTab(TransferTab.Files) },
             modifier = Modifier.weight(1f)
         )
         SegmentItem(
-            label = "文字",
+            label = stringResource(R.string.text),
             selected = selectedTab == TransferTab.Text,
             badgeCount = if (selectedTab != TransferTab.Text) unreadTextCount else 0,
             onClick = { onSelectTab(TransferTab.Text) },
@@ -549,14 +551,16 @@ private fun SegmentItem(
                 Spacer(modifier = Modifier.width(6.dp))
                 Box(
                     modifier = Modifier
-                        .size(18.dp)
-                        .background(ErrorRed, CircleShape),
+                        .background(ErrorRed, CircleShape)
+                        .padding(horizontal = 4.dp, vertical = 2.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
                         text = if (badgeCount > 9) "9+" else badgeCount.toString(),
                         color = SurfaceWhite,
                         fontSize = 10.sp,
+                        maxLines = 1,
+                        lineHeight = 14.sp,
                         fontWeight = FontWeight.Bold
                     )
                 }
@@ -583,8 +587,6 @@ private fun InlineStatusBanner(
             text = message,
             style = MaterialTheme.typography.bodySmall,
             color = ErrorRed,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f)
         )
         TextButton(
@@ -617,9 +619,12 @@ private fun PairConfirmationCard(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("确认新设备", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                Text(stringResource(R.string.confirm_device), style = MaterialTheme.typography.titleMedium)
+                Spacer(modifier = Modifier.width(8.dp))
                 Text(
                     text = request.peerDeviceName,
+                    modifier = Modifier.weight(1f),
+                    textAlign = TextAlign.End,
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                     maxLines = 1,
@@ -627,7 +632,7 @@ private fun PairConfirmationCard(
                 )
             }
             Text(
-                text = "指纹 ${request.shortFingerprint}",
+                text = stringResource(R.string.fingerprint, request.shortFingerprint),
                 style = MaterialTheme.typography.bodySmall,
                 fontFamily = FontFamily.Monospace,
                 color = TextSecondary
@@ -654,32 +659,35 @@ private fun PairConfirmationCard(
             ) {
                 OutlinedButton(
                     onClick = onReject,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("拒绝", color = ErrorRed)
+                    Text(stringResource(R.string.decline), color = ErrorRed)
                 }
                 Button(
                     onClick = onAccept,
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                     modifier = Modifier.weight(1f)
                 ) {
-                    Text("确认信任")
+                    Text(stringResource(R.string.trust_device))
                 }
             }
         }
     }
 }
 
+@Composable
 private fun buildShortStatusLabel(state: AppUiState, modeReady: Boolean): String = when (state.connectionState) {
     ConnectionState.Connected -> {
-        val peerName = state.connectedPeer?.deviceName?.take(10)
-        if (!peerName.isNullOrBlank()) "已连接 · $peerName" else "已连接"
+        val peerName = state.connectedPeer?.deviceName
+        if (!peerName.isNullOrBlank()) stringResource(R.string.connected_to, peerName) else stringResource(R.string.connected)
     }
-    ConnectionState.Transferring -> "传输中"
-    ConnectionState.Connecting -> "连接中"
-    ConnectionState.WaitingForPeer -> "等待对端"
-    ConnectionState.AwaitingPairConfirmation -> "配对确认"
-    ConnectionState.Disconnected -> "已断开"
-    ConnectionState.Error -> if (modeReady) "已断开" else "未就绪"
+    ConnectionState.Transferring -> stringResource(R.string.transferring)
+    ConnectionState.Connecting -> stringResource(R.string.connecting)
+    ConnectionState.WaitingForPeer -> stringResource(R.string.waiting)
+    ConnectionState.AwaitingPairConfirmation -> stringResource(R.string.pairing)
+    ConnectionState.Disconnected -> stringResource(R.string.disconnected)
+    ConnectionState.Error -> if (modeReady) stringResource(R.string.disconnected) else stringResource(R.string.not_ready)
 }
 
 @Composable
@@ -724,6 +732,6 @@ private fun copyToClipboard(context: Context, text: String) {
         val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
         clipboard.setPrimaryClip(ClipData.newPlainText("text", text))
     }.isSuccess
-    val message = if (copied) "已复制" else "文字过长超出系统剪贴板上限，请长按分段选中复制"
+    val message = context.getString(if (copied) R.string.copied else R.string.copy_failed)
     Toast.makeText(context, message, if (copied) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
 }

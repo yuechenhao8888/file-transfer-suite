@@ -1,8 +1,10 @@
 package com.tttlab.filetransfer.core.transport.server
 
+import com.google.gson.JsonObject
+import com.tttlab.filetransfer.core.Notice
+import com.tttlab.filetransfer.core.NoticeCode
 import com.tttlab.filetransfer.core.storage.ManifestEntry
 import com.tttlab.filetransfer.core.transport.TransportException
-import com.google.gson.JsonObject
 import java.time.Instant
 import java.time.OffsetDateTime
 
@@ -118,19 +120,21 @@ data class ServerEventMessage(
 
 class ApiException(val code: String, val statusCode: Int) : TransportException(mapCode(code)) {
     companion object {
-        private fun mapCode(code: String): String = when (code) {
-            "SERVER_FULL" -> "服务器当前已被两台设备占用，请稍后再试"
-            "TRANSFER_TOO_LARGE", "PAYLOAD_TOO_LARGE" -> "任务超过 20 GiB 上限"
-            "INSUFFICIENT_STORAGE" -> "服务器可用空间不足"
-            "TRANSFER_EXPIRED" -> "传输任务已超时过期"
-            "TRANSFER_DELETED" -> "传输任务已取消或被删除"
-            "TRANSFER_NOT_FOUND" -> "传输任务已结束或被取消"
-            "TRANSFER_REPLACED" -> "传输任务已被新任务替换"
-            "PAYLOAD_NOT_FOUND" -> "传输数据尚未到达服务器"
-            "COMMIT_NOT_FOUND" -> "提交确认尚未到达服务器"
-            "UNAUTHORIZED", "FORBIDDEN", "AUTHORITY_NOT_INITIALIZED", "ENROLLMENT_CLOSED" -> "服务器授权或权限验证失败"
-            "RATE_LIMITED" -> "请求过于频繁"
-            else -> "服务器错误（$code）"
+        private fun mapCode(code: String): Notice = when (code) {
+            "SERVER_FULL" -> Notice(NoticeCode.SERVER_FULL)
+            "TRANSFER_TOO_LARGE", "PAYLOAD_TOO_LARGE" -> Notice(NoticeCode.TOO_LARGE)
+            "INSUFFICIENT_STORAGE" -> Notice(NoticeCode.STORAGE_FULL)
+            "TRANSFER_EXPIRED" -> Notice(NoticeCode.EXPIRED)
+            "TRANSFER_DELETED" -> Notice(NoticeCode.DELETED)
+            "TRANSFER_NOT_FOUND" -> Notice(NoticeCode.NOT_FOUND)
+            "TRANSFER_REPLACED" -> Notice(NoticeCode.REPLACED)
+            "PAYLOAD_NOT_FOUND" -> Notice(NoticeCode.NO_PAYLOAD)
+            "COMMIT_NOT_FOUND" -> Notice(NoticeCode.NO_COMMIT)
+            "ENROLLMENT_CLOSED" -> Notice(NoticeCode.ENROLLMENT_CLOSED)
+            "AUTHORITY_NOT_INITIALIZED" -> Notice(NoticeCode.ROOT_MISSING)
+            "UNAUTHORIZED", "FORBIDDEN" -> Notice(NoticeCode.DENIED)
+            "RATE_LIMITED" -> Notice(NoticeCode.RATE_LIMIT)
+            else -> Notice(NoticeCode.SERVER_ERROR, code)
         }
     }
 }

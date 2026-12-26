@@ -1,5 +1,7 @@
 package com.tttlab.filetransfer
 
+import com.tttlab.filetransfer.core.Notice
+import com.tttlab.filetransfer.core.NoticeCode
 import com.tttlab.filetransfer.core.platform.DirectNetworkLink
 import com.tttlab.filetransfer.core.platform.WifiDirectPlatform
 import com.tttlab.filetransfer.core.storage.AppSettings
@@ -28,9 +30,9 @@ import java.io.DataOutputStream
 import java.io.File
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.SocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.SocketAddress
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -95,7 +97,7 @@ class WifiDirectTransportTest {
             exporterProvider = { FileInboxExporter(File(root, "inbox")) },
             wifiFactory = {
                 factoryCalls.incrementAndGet()
-                FakeWifiDirectPlatform(readyError = TransportException("本机不支持 Wi-Fi Direct。"))
+                FakeWifiDirectPlatform(readyError = TransportException(Notice(NoticeCode.DIRECT_UNSUPPORTED)))
             },
             listenPort = pickFreePort()
         )

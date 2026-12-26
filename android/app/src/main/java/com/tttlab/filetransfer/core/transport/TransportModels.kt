@@ -1,5 +1,6 @@
 package com.tttlab.filetransfer.core.transport
 
+import com.tttlab.filetransfer.core.Notice
 enum class TransferMode {
     Server,
     TrustedLan,
@@ -37,7 +38,7 @@ data class PeerInfo(
 
 data class TransferProgress(
     val direction: TransferDirection,
-    val stage: String,
+    val stage: Notice,
     val completedBytes: Long,
     val totalBytes: Long,
     val completedChunks: Int,
@@ -61,7 +62,7 @@ data class TransferCompletedEvent(
     val direction: TransferDirection,
     val transferId: String,
     val succeeded: Boolean,
-    val message: String,
+    val message: Notice,
     val finalizedItems: List<FinalizedItem>,
     val entries: List<TransferItemInfo>
 )
@@ -85,7 +86,7 @@ data class PairConfirmationRequest(
 
 data class TransportSnapshot(
     val connectionState: ConnectionState = ConnectionState.Disconnected,
-    val statusDetail: String = "未连接",
+    val statusDetail: Notice? = null,
     val connectedPeer: PeerInfo? = null,
     val isTransferring: Boolean = false,
     val progress: TransferProgress? = null,
@@ -102,7 +103,7 @@ sealed interface TransportEvent {
 
     data class TransferCompleted(val event: TransferCompletedEvent) : TransportEvent
     data class TextReceived(val event: ReceivedTextEvent) : TransportEvent
-    data class ErrorNotice(val message: String) : TransportEvent
+    data class ErrorNotice(val message: Notice) : TransportEvent
 }
 
-open class TransportException(message: String, cause: Throwable? = null) : Exception(message, cause)
+open class TransportException(val notice: Notice, cause: Throwable? = null) : Exception(notice.toString(), cause)

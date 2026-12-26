@@ -2,6 +2,9 @@ package com.tttlab.filetransfer.core.transport.direct
 
 import android.content.Context
 import android.net.Network
+import com.tttlab.filetransfer.core.Notice
+import com.tttlab.filetransfer.core.NoticeCode
+import com.tttlab.filetransfer.core.asNotice
 import com.tttlab.filetransfer.core.platform.AndroidWifiDirectManager
 import com.tttlab.filetransfer.core.platform.DirectNetworkLink
 import com.tttlab.filetransfer.core.platform.WifiDirectPlatform
@@ -128,19 +131,19 @@ class WifiDirectTransport internal constructor(
                 server = socket
                 serverJob = scope.launch { acceptLoop(socket) }
                 discoveryJob = scope.launch { discoveryLoop() }
-                updateState(ConnectionState.WaitingForPeer, "等待对端")
+                updateState(ConnectionState.WaitingForPeer, Notice(NoticeCode.WAITING))
             } catch (exception: TransportException) {
                 active.set(false)
                 runCatching { server?.close() }
                 server = null
-                updateState(ConnectionState.Error, exception.message ?: "启动失败")
+                updateState(ConnectionState.Error, exception.asNotice(NoticeCode.STARTUP_FAILED))
                 throw exception
             } catch (exception: Exception) {
                 active.set(false)
                 runCatching { server?.close() }
                 server = null
-                updateState(ConnectionState.Error, "启动失败")
-                throw TransportException("无法启动 Wi-Fi Direct 服务。", exception)
+                updateState(ConnectionState.Error, Notice(NoticeCode.STARTUP_FAILED))
+                throw TransportException(Notice(NoticeCode.DIRECT_START), exception)
             }
         }
     }
@@ -165,7 +168,7 @@ class WifiDirectTransport internal constructor(
             serverJob?.cancelAndJoin()
             runCatching { wifi?.release() }
             StagingSink.cleanupStale(stagingBaseDir)
-            _state.value = TransportSnapshot(ConnectionState.Disconnected, "已断开")
+            _state.value = TransportSnapshot(ConnectionState.Disconnected, Notice(NoticeCode.DISCONNECTED))
         }
     }
 
@@ -177,7 +180,7 @@ class WifiDirectTransport internal constructor(
             pendingPair = null
             pairReady?.cancel(CancellationException("PAIR_REJECTED"))
             runCatching { wifi?.release() }
-            updateState(ConnectionState.WaitingForPeer, "等待对端")
+            updateState(ConnectionState.WaitingForPeer, Notice(NoticeCode.WAITING))
             return
         }
         pending.localConfirmed = true
@@ -188,19 +191,19 @@ class WifiDirectTransport internal constructor(
 
     override suspend fun sendText(text: String) {
         withContext(Dispatchers.IO) {
-            val pair = currentPair ?: throw TransportException("尚未连接对端设备。")
+            val pair = currentPair ?: throw TransportException(Notice(NoticeCode.NO_PEER))
             val plan = SourcePlanner.buildText(text)
             val crc = Crc32.compute(plan.messageBytes!!)
             val tag = DirectPairAuthentication.tag("text", pair.pairId, pair.linkId, text, crc.toString())
             val payload = DirectProtocol.validateJsonFrameSize(
                 DirectTextMessage(pair.pairId, pair.linkId, text, crc, tag),
-                "文字消息"
+                NoticeCode.LARGE_MESSAGE
             )
             withTrackedSocket(pair, CONTROL_SOCKET_TIMEOUT_MS) { socket ->
                 val output = DataOutputStream(socket.getOutputStream())
                 val input = DataInputStream(socket.getInputStream())
                 DirectProtocol.writeFrame(output, DirectFrameType.Text, payload)
-                if (!readReply(input).accepted) throw TransportException("对端未能接收文字。")
+                if (!readReply(input).accepted) throw TransportException(Notice(NoticeCode.TEXT_REJECTED))
             }
         }
     }
@@ -208,8 +211,8 @@ class WifiDirectTransport internal constructor(
     override suspend fun sendFiles(plan: TransferPlan) {
         withContext(Dispatchers.IO) {
             val pair = stateMutex.withLock {
-                val session = currentPair ?: throw TransportException("尚未连接对端设备。")
-                if (outgoing || incoming != null) throw TransportException("当前已有传输任务正在进行。")
+                val session = currentPair ?: throw TransportException(Notice(NoticeCode.NO_PEER))
+                if (outgoing || incoming != null) throw TransportException(Notice(NoticeCode.BUSY))
                 outgoing = true
                 session
             }
@@ -218,28 +221,28 @@ class WifiDirectTransport internal constructor(
                 .filter { it.type == "file" }
                 .map { TransferItemInfo(it.path.substringAfterLast('/'), it.path, it.type, it.size) }
             var completedOk = false
-            var completionMessage = "发送失败"
+            var completionMessage = Notice(NoticeCode.SEND_FAILED)
             try {
                 _state.value = _state.value.copy(
                     connectionState = ConnectionState.Transferring,
-                    statusDetail = "发送中…",
+                    statusDetail = Notice(NoticeCode.SENDING),
                     isTransferring = true
                 )
                 _events.tryEmit(TransportEvent.TransferStarted(TransferDirection.Send, transferId, items, plan.sourceItemIds))
                 val offerTag = DirectPairAuthentication.tag("offer", pair.pairId, pair.linkId, transferId)
                 val offerPayload = DirectProtocol.validateJsonFrameSize(
                     DirectTransferOffer(pair.pairId, pair.linkId, transferId, plan.manifest, offerTag),
-                    "传输清单"
+                    NoticeCode.LARGE_MANIFEST
                 )
                 withTrackedSocket(pair, TRANSFER_SOCKET_TIMEOUT_MS) { conn ->
                     outgoingSocket = conn
                     val output = DataOutputStream(conn.getOutputStream())
                     val input = DataInputStream(conn.getInputStream())
                     DirectProtocol.writeFrame(output, DirectFrameType.TransferOffer, offerPayload)
-                    if (!readReply(input).accepted) throw TransportException("对端当前无法接收文件。")
+                    if (!readReply(input).accepted) throw TransportException(Notice(NoticeCode.REJECTED))
                     var completedBytes = 0L
                     var completedChunks = 0
-                    reportProgress(TransferDirection.Send, "发送中…", 0L, plan.manifest.totalBytes, 0, plan.manifest.totalChunks)
+                    reportProgress(TransferDirection.Send, Notice(NoticeCode.SENDING), 0L, plan.manifest.totalBytes, 0, plan.manifest.totalChunks)
                     for (file in plan.files) {
                         val crc = Crc32()
                         file.openStream().use { stream ->
@@ -250,7 +253,7 @@ class WifiDirectTransport internal constructor(
                                 completedChunks++
                                 reportProgress(
                                     TransferDirection.Send,
-                                    "发送中…",
+                                    Notice(NoticeCode.SENDING),
                                     completedBytes,
                                     plan.manifest.totalBytes,
                                     completedChunks,
@@ -270,9 +273,9 @@ class WifiDirectTransport internal constructor(
                         DirectFrameType.TransferComplete,
                         DirectTransferComplete(pair.pairId, pair.linkId, transferId, completeTag)
                     )
-                    if (!readReply(input).accepted) throw TransportException("文件完整性校验失败。")
+                    if (!readReply(input).accepted) throw TransportException(Notice(NoticeCode.FILE_INTEGRITY))
                     completedOk = true
-                    completionMessage = "发送完成"
+                    completionMessage = Notice(NoticeCode.SENT)
                     reportProgress(
                         TransferDirection.Send,
                         completionMessage,
@@ -283,10 +286,10 @@ class WifiDirectTransport internal constructor(
                     )
                 }
             } catch (exception: CancellationException) {
-                completionMessage = "发送已取消"
+                completionMessage = Notice(NoticeCode.SEND_CANCELLED)
                 throw exception
             } catch (exception: Exception) {
-                completionMessage = exception.message ?: "发送失败"
+                completionMessage = exception.asNotice(NoticeCode.SEND_FAILED)
                 throw exception
             } finally {
                 outgoingSocket = null
@@ -315,7 +318,7 @@ class WifiDirectTransport internal constructor(
             }
             _events.tryEmit(
                 TransportEvent.TransferCompleted(
-                    TransferCompletedEvent(TransferDirection.Receive, ctx.transferId, false, "接收已取消", emptyList(), ctx.items)
+                    TransferCompletedEvent(TransferDirection.Receive, ctx.transferId, false, Notice(NoticeCode.RECEIVE_CANCELLED), emptyList(), ctx.items)
                 )
             )
         }
@@ -342,7 +345,7 @@ class WifiDirectTransport internal constructor(
                 pendingPair = null
                 pairReady = CompletableDeferred()
                 hostSession = null
-                updateState(ConnectionState.WaitingForPeer, "等待对端")
+                updateState(ConnectionState.WaitingForPeer, Notice(NoticeCode.WAITING))
                 val link = platform.tryJoin(localToken())
                 if (link != null && link.peerToken != localToken()) {
                     runJoiner(link)
@@ -360,7 +363,7 @@ class WifiDirectTransport internal constructor(
             } catch (exception: Exception) {
                 if (active.get()) {
                     cleanupFailedDiscoveryAttempt()
-                    _events.tryEmit(TransportEvent.ErrorNotice(exception.message ?: "连接重试中"))
+                    _events.tryEmit(TransportEvent.ErrorNotice(exception.asNotice(NoticeCode.RETRYING)))
                     shouldBackoff = true
                 }
             }
@@ -380,7 +383,7 @@ class WifiDirectTransport internal constructor(
         if (currentPair == null) {
             runCatching { wifi?.release() }
             if (active.get()) {
-                updateState(ConnectionState.WaitingForPeer, "等待对端")
+                updateState(ConnectionState.WaitingForPeer, Notice(NoticeCode.WAITING))
             }
         }
     }
@@ -388,7 +391,7 @@ class WifiDirectTransport internal constructor(
     private suspend fun runHost() {
         val profile = DirectPairAuthentication.discoveryProfile(localToken())
         hostSession = UUID.randomUUID().toString().replace("-", "").take(8)
-        updateState(ConnectionState.WaitingForPeer, "等待对端")
+        updateState(ConnectionState.WaitingForPeer, Notice(NoticeCode.WAITING))
         ensureWifi().createGroup(profile)
         val timeout = randomInRange(hostDiscoveryTimeoutRangeMs)
         val ready = pairReady ?: return
@@ -398,7 +401,7 @@ class WifiDirectTransport internal constructor(
     }
 
     private suspend fun runJoiner(link: DirectNetworkLink) {
-        updateState(ConnectionState.Connecting, "连接中…")
+        updateState(ConnectionState.Connecting, Notice(NoticeCode.CONNECTING_NOW))
         val settings = settingsRepository.load()
         val myToken = localToken()
         val hello = DirectPairHello(
@@ -415,7 +418,7 @@ class WifiDirectTransport internal constructor(
             val input = DataInputStream(conn.getInputStream())
             DirectProtocol.writeJson(output, DirectFrameType.PairHello, hello)
             val frame = DirectProtocol.readFrame(input)
-            if (frame.type != DirectFrameType.PairWelcome) throw TransportException("建网端未返回配对结果。")
+            if (frame.type != DirectFrameType.PairWelcome) throw TransportException(Notice(NoticeCode.NO_RESPONSE))
             val welcome = DirectProtocol.decode(frame.payload, DirectPairWelcome::class.java)
             if (!welcome.accepted ||
                 welcome.deviceId == null ||
@@ -424,7 +427,7 @@ class WifiDirectTransport internal constructor(
                 welcome.linkId == null ||
                 welcome.authenticationTag == null
             ) {
-                throw TransportException("建网端拒绝了配对。")
+                throw TransportException(Notice(NoticeCode.DECLINED))
             }
             if (DirectPairAuthentication.deviceToken(welcome.deviceId) != welcome.deviceToken ||
                 !DirectPairAuthentication.verify(
@@ -437,7 +440,7 @@ class WifiDirectTransport internal constructor(
                     welcome.linkId
                 )
             ) {
-                throw TransportException("建网端身份验证失败。")
+                throw TransportException(Notice(NoticeCode.HOST_IDENTITY))
             }
             beginPendingPair(createSession(welcome.deviceId, welcome.deviceName, welcome.deviceToken, link.hostAddress, welcome.linkId, link.network))
         }
@@ -480,7 +483,7 @@ class WifiDirectTransport internal constructor(
                     }
                     DirectFrameType.Disconnect -> {
                         if (validControl(DirectProtocol.decode(first.payload, DirectPairControl::class.java))) {
-                            releaseLink("等待对端")
+                            releaseLink(Notice(NoticeCode.WAITING))
                         }
                     }
                     DirectFrameType.Text -> {
@@ -532,7 +535,7 @@ class WifiDirectTransport internal constructor(
                 if (incomingSocket === socket) incomingSocket = null
                 _events.tryEmit(
                     TransportEvent.TransferCompleted(
-                        TransferCompletedEvent(TransferDirection.Receive, transfer.transferId, false, "接收已中断", emptyList(), transfer.items)
+                        TransferCompletedEvent(TransferDirection.Receive, transfer.transferId, false, Notice(NoticeCode.RECEIVE_INTERRUPTED), emptyList(), transfer.items)
                     )
                 )
                 restoreState()
@@ -593,14 +596,14 @@ class WifiDirectTransport internal constructor(
         val pending = PendingPair(requestId, session, trusted, false)
         pendingPair = pending
         if (trusted) {
-            updateState(ConnectionState.Connecting, "连接中…")
+            updateState(ConnectionState.Connecting, Notice(NoticeCode.CONNECTING_NOW))
             scope.launch { sendPairConfirmation(pending) }
         } else {
             val code = DirectPairAuthentication.confirmationCode(session.linkId, settings.directDeviceId, session.peerDeviceId)
             val shortId = session.peerDeviceId.take(12).uppercase()
             _state.value = _state.value.copy(
                 connectionState = ConnectionState.AwaitingPairConfirmation,
-                statusDetail = "等待确认 · ${session.peerName}",
+                statusDetail = Notice(NoticeCode.CONFIRM_PEER, session.peerName),
                 pendingPairConfirmation = PairConfirmationRequest(
                     requestId = requestId,
                     mode = TransferMode.WifiDirect,
@@ -653,7 +656,7 @@ class WifiDirectTransport internal constructor(
         }
         _state.value = TransportSnapshot(
             connectionState = ConnectionState.Connected,
-            statusDetail = "已连接 · ${pending.session.peerName}",
+            statusDetail = Notice(NoticeCode.CONNECTED_TO, pending.session.peerName),
             connectedPeer = PeerInfo(pending.session.peerDeviceId, pending.session.peerName),
             isTransferring = false
         )
@@ -677,7 +680,7 @@ class WifiDirectTransport internal constructor(
                 failures++
             }
             if (failures >= 3) {
-                releaseLink("等待对端")
+                releaseLink(Notice(NoticeCode.WAITING))
                 return
             }
         }
@@ -704,11 +707,11 @@ class WifiDirectTransport internal constructor(
                     sink = null
                     _state.value = _state.value.copy(
                         connectionState = ConnectionState.Transferring,
-                        statusDetail = "接收中…",
+                        statusDetail = Notice(NoticeCode.RECEIVING),
                         isTransferring = true
                     )
                     _events.tryEmit(TransportEvent.TransferStarted(TransferDirection.Receive, offer.transferId, items))
-                    reportProgress(TransferDirection.Receive, "接收中…", 0L, offer.manifest.totalBytes, 0, offer.manifest.totalChunks)
+                    reportProgress(TransferDirection.Receive, Notice(NoticeCode.RECEIVING), 0L, offer.manifest.totalBytes, 0, offer.manifest.totalChunks)
                 }
             } catch (_: Exception) {
                 runCatching { sink?.abort() }
@@ -734,7 +737,7 @@ class WifiDirectTransport internal constructor(
             ctx.completedBytes += data.size
             reportProgress(
                 TransferDirection.Receive,
-                "接收中…",
+                Notice(NoticeCode.RECEIVING),
                 ctx.completedBytes,
                 ctx.manifest.totalBytes,
                 ctx.nextChunkIndex,
@@ -765,7 +768,7 @@ class WifiDirectTransport internal constructor(
         }
         if (!ctx.finished.compareAndSet(false, true)) return false
         var ok = false
-        var message = "文件校验失败"
+        var message = Notice(NoticeCode.VERIFICATION_FAILED)
         var finalized: List<FinalizedItem> = emptyList()
         try {
             ctx.mutex.withLock {
@@ -779,7 +782,7 @@ class WifiDirectTransport internal constructor(
                         val settings = settingsRepository.load()
                         finalized = ctx.sink.finalizeToInbox(ctx.manifest.topLevel, ctx.manifest.entries, exporterProvider(settings))
                         ok = true
-                        message = "接收完成"
+                        message = Notice(NoticeCode.RECEIVED)
                         reportProgress(
                             TransferDirection.Receive,
                             message,
@@ -793,7 +796,7 @@ class WifiDirectTransport internal constructor(
                     }
                 } catch (exception: Exception) {
                     ok = false
-                    message = exception.message ?: "保存接收文件失败"
+                    message = exception.asNotice(NoticeCode.SAVE_FAILED)
                     ctx.sink.abort()
                 } finally {
                     if (incoming === ctx) incoming = null
@@ -835,7 +838,7 @@ class WifiDirectTransport internal constructor(
         }.getOrDefault(false)
     }
 
-    private suspend fun releaseLink(reason: String) {
+    private suspend fun releaseLink(reason: Notice) {
         currentPair = null
         pendingPair = null
         pairReady?.cancel()
@@ -942,27 +945,27 @@ class WifiDirectTransport internal constructor(
         if (session != null) {
             _state.value = _state.value.copy(
                 connectionState = ConnectionState.Connected,
-                statusDetail = "已连接 · ${session.peerName}",
+                statusDetail = Notice(NoticeCode.CONNECTED_TO, session.peerName),
                 connectedPeer = PeerInfo(session.peerDeviceId, session.peerName),
                 isTransferring = false
             )
         } else {
             _state.value = _state.value.copy(
                 connectionState = ConnectionState.WaitingForPeer,
-                statusDetail = "等待对端",
+                statusDetail = Notice(NoticeCode.WAITING),
                 connectedPeer = null,
                 isTransferring = false
             )
         }
     }
 
-    private fun updateState(state: ConnectionState, detail: String) {
+    private fun updateState(state: ConnectionState, detail: Notice) {
         _state.value = _state.value.copy(connectionState = state, statusDetail = detail)
     }
 
     private fun reportProgress(
         direction: TransferDirection,
-        stage: String,
+        stage: Notice,
         completedBytes: Long,
         totalBytes: Long,
         completedChunks: Int,
@@ -975,7 +978,7 @@ class WifiDirectTransport internal constructor(
 
     private fun readReply(input: DataInputStream): DirectProtocolReply {
         val frame = DirectProtocol.readFrame(input)
-        if (frame.type != DirectFrameType.Reply) throw TransportException("对端返回了无效响应。")
+        if (frame.type != DirectFrameType.Reply) throw TransportException(Notice(NoticeCode.BAD_REPLY))
         return DirectProtocol.decode(frame.payload, DirectProtocolReply::class.java)
     }
 

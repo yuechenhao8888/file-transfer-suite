@@ -31,6 +31,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.lifecycleScope
+import com.tttlab.filetransfer.ui.AppLanguage
 import com.tttlab.filetransfer.ui.AppPage
 import com.tttlab.filetransfer.ui.AppViewModel
 import com.tttlab.filetransfer.ui.BackgroundLifecyclePolicy
@@ -38,7 +39,7 @@ import com.tttlab.filetransfer.ui.HomeScreen
 import com.tttlab.filetransfer.ui.RuntimePermissionPolicy
 import com.tttlab.filetransfer.ui.SettingsScreen
 import com.tttlab.filetransfer.ui.TransferScreen
-import com.tttlab.filetransfer.ui.theme.FileTransferTheme
+import com.tttlab.filetransfer.ui.resolve
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -105,12 +106,6 @@ class MainActivity : ComponentActivity() {
                 onSystemPickerFinished()
             }
 
-            LaunchedEffect(state.notice) {
-                val msg = state.notice ?: return@LaunchedEffect
-                snackbarHostState.showSnackbar(msg)
-                viewModel.clearNotice()
-            }
-
             val launchInboxPicker: () -> Unit = {
                 viewModel.setAwaitingSystemPicker(true)
                 inboxPicker.launch(null)
@@ -135,7 +130,15 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            FileTransferTheme {
+            AppLanguage(viewModel.chinese) {
+                val message = state.notice?.resolve()
+                LaunchedEffect(state.notice, message) {
+                    if (message != null) {
+                        snackbarHostState.showSnackbar(message)
+                        viewModel.clearNotice()
+                    }
+                }
+
                 val netGranted = remember(permTick) { hasNetworkPermissions() }
                 val localNetGranted = remember(permTick) { hasLocalNetworkPermission() }
                 val storageGranted = remember(permTick) { hasStoragePermission() }
@@ -171,6 +174,8 @@ class MainActivity : ComponentActivity() {
                                 hasLocalNetworkPermission = localNetGranted,
                                 hasWifiDirect = hasWifiDirect,
                                 onPickInbox = launchInboxPicker,
+                                chinese = viewModel.chinese,
+                                onToggleLanguage = viewModel::toggleLanguage,
                                 onOpenSettings = { viewModel.openSettings() },
                                 onRequestPermissions = launchPermissions,
                                 onRequestLocalNetworkPermission = launchLocalNetworkPermissions,

@@ -1,11 +1,18 @@
 package com.tttlab.filetransfer.ui
 
 import android.app.Application
+import android.content.res.Resources
 import android.net.Uri
 import android.provider.DocumentsContract
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.documentfile.provider.DocumentFile
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.tttlab.filetransfer.core.Notice
+import com.tttlab.filetransfer.core.NoticeCode
+import com.tttlab.filetransfer.core.asNotice
 import com.tttlab.filetransfer.core.identity.AndroidKeystoreIdentityProvider
 import com.tttlab.filetransfer.core.identity.CryptoCodec
 import com.tttlab.filetransfer.core.platform.AndroidWifiNetworkProvider
@@ -57,7 +64,7 @@ data class AppUiState(
     val currentWifi: WifiSnapshot? = null,
     val activeMode: TransferMode? = null,
     val connectionState: ConnectionState = ConnectionState.Disconnected,
-    val statusDetail: String = "未连接",
+    val statusDetail: Notice? = null,
     val connectedPeer: PeerInfo? = null,
     val isTransferring: Boolean = false,
     val progress: TransferProgress? = null,
@@ -72,14 +79,21 @@ data class AppUiState(
     val pendingSharedText: String? = null,
     val enrollment: EnrollmentDisplay? = null,
     val enrollmentBusy: Boolean = false,
-    val enrollmentStatus: String? = null,
+    val enrollmentStatus: Notice? = null,
     val disconnectedByBackground: Boolean = false,
     val isAwaitingSystemPicker: Boolean = false,
-    val notice: String? = null
+    val notice: Notice? = null
 )
 
 // Single unified ViewModel coordinating settings, mutually exclusive transports, and lifecycle state.
 class AppViewModel(application: Application) : AndroidViewModel(application) {
+    var chinese by mutableStateOf(Resources.getSystem().configuration.locales[0]?.language == "zh")
+        private set
+
+    fun toggleLanguage() {
+        chinese = !chinese
+    }
+
     private val appContext = application.applicationContext
     private val settingsStore = SharedPreferencesSettingsStore(appContext)
     private val identityProvider = AndroidKeystoreIdentityProvider()
@@ -174,18 +188,19 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun setInboxUri(uri: Uri) {
         val name = runCatching {
             DocumentFile.fromTreeUri(appContext, uri)?.name
-        }.getOrNull() ?: uri.lastPathSegment ?: "已选目录"
+        }.getOrNull() ?: uri.lastPathSegment
         val updated = settingsStore.update {
             it.copy(inboxTreeUri = uri.toString(), inboxDisplayName = name)
         }
-        _uiState.update { it.copy(settings = updated, notice = "已设置收件目录：$name") }
+        val notice = if (name == null) Notice(NoticeCode.INBOX_SAVED) else Notice(NoticeCode.INBOX_SET, name)
+        _uiState.update { it.copy(settings = updated, notice = notice) }
     }
 
     fun saveSettings(deviceName: String, serverUrl: String, serverSpki: String): Boolean {
         val cleanName = try {
             SettingsValidator.validateDeviceName(deviceName)
         } catch (err: Exception) {
-            _uiState.update { it.copy(notice = err.message) }
+            _uiState.update { it.copy(notice = err.asNotice()) }
             return false
         }
         val trimmedUrl = serverUrl.trim()
@@ -199,7 +214,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             val validated = try {
                 SettingsValidator.validateServerEndpoint(trimmedUrl, trimmedSpki)
             } catch (err: Exception) {
-                _uiState.update { it.copy(notice = err.message) }
+                _uiState.update { it.copy(notice = err.asNotice()) }
                 return false
             }
             normalizedUrl = validated.first
@@ -211,21 +226,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 server = it.server.copy(serverUrl = normalizedUrl, serverSpkiSha256 = normalizedSpki)
             )
         }
-        _uiState.update { it.copy(settings = updated, notice = "设置已保存") }
+        _uiState.update { it.copy(settings = updated, notice = Notice(NoticeCode.SAVED)) }
         return true
     }
 
     fun startServerEnrollment(url: String, spki: String, deviceName: String) {
         enrollmentJob?.cancel()
         enrollmentJob = viewModelScope.launch {
-            _uiState.update { it.copy(enrollmentBusy = true, enrollmentStatus = "正在提交申请…", notice = null) }
+            _uiState.update { it.copy(enrollmentBusy = true, enrollmentStatus = Notice(NoticeCode.SUBMITTING), notice = null) }
             runCatching {
                 val display = enrollmentClient.begin(url, spki, deviceName)
                 _uiState.update {
                     it.copy(
                         settings = settingsStore.load(),
                         enrollment = display,
-                        enrollmentStatus = "等待授权批准…"
+                        enrollmentStatus = Notice(NoticeCode.WAITING_APPROVAL)
                     )
                 }
                 enrollmentClient.waitForApproval(display) { status ->
@@ -236,16 +251,16 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     it.copy(
                         settings = settingsStore.load(),
                         enrollmentBusy = false,
-                        enrollmentStatus = "授权完成",
-                        notice = "服务器授权已完成"
+                        enrollmentStatus = Notice(NoticeCode.AUTHORIZED),
+                        notice = Notice(NoticeCode.SERVER_AUTHORIZED)
                     )
                 }
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(
                         enrollmentBusy = false,
-                        enrollmentStatus = err.message ?: "授权失败",
-                        notice = err.message
+                        enrollmentStatus = err.asNotice(NoticeCode.AUTH_FAILED),
+                        notice = err.asNotice()
                     )
                 }
             }
@@ -255,7 +270,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelEnrollment() {
         enrollmentJob?.cancel()
         enrollmentJob = null
-        _uiState.update { it.copy(enrollmentBusy = false, enrollmentStatus = "已取消") }
+        _uiState.update { it.copy(enrollmentBusy = false, enrollmentStatus = Notice(NoticeCode.CANCELLED)) }
     }
 
     fun clearServerAuthorization() {
@@ -269,12 +284,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
-        _uiState.update { it.copy(settings = updated, enrollment = null, enrollmentStatus = null, notice = "已清除服务器授权") }
+        _uiState.update { it.copy(settings = updated, enrollment = null, enrollmentStatus = null, notice = Notice(NoticeCode.AUTH_CLEARED)) }
     }
 
     fun trustCurrentWifi() {
         val wifi = wifiProvider.current() ?: run {
-            _uiState.update { it.copy(notice = "当前未连接 Wi-Fi") }
+            _uiState.update { it.copy(notice = Notice(NoticeCode.NO_CURRENT_WIFI)) }
             return
         }
         val updated = settingsStore.update { current ->
@@ -289,7 +304,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
         }
-        _uiState.update { it.copy(settings = updated, currentWifi = wifi, notice = "已信任 ${wifi.displayName}") }
+        _uiState.update { it.copy(settings = updated, currentWifi = wifi, notice = Notice(NoticeCode.TRUSTED_NETWORK, wifi.displayName)) }
     }
 
     fun removeTrustedWifi(key: String) {
@@ -338,7 +353,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     fun enterMode(mode: TransferMode) {
         val settings = settingsStore.load()
         if (!settings.hasInbox) {
-            _uiState.update { it.copy(notice = "请先选择收件目录") }
+            _uiState.update { it.copy(notice = Notice(NoticeCode.CHOOSE_INBOX_FIRST)) }
             return
         }
         cancelModeJobs()
@@ -392,8 +407,8 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update {
                 it.copy(
                     connectionState = ConnectionState.Error,
-                    statusDetail = err.message ?: "无法启动",
-                    notice = err.message
+                    statusDetail = err.asNotice(NoticeCode.CANNOT_START),
+                    notice = err.asNotice()
                 )
             }
         }
@@ -419,7 +434,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         activeMode = null,
                         disconnectedByBackground = false,
                         connectionState = ConnectionState.Disconnected,
-                        statusDetail = "未连接",
+                        statusDetail = null,
                         connectedPeer = null,
                         isTransferring = false,
                         progress = null,
@@ -458,7 +473,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                             state.copy(
                                 disconnectedByBackground = backgroundCoordinator.disconnectedByBackground,
                                 connectionState = ConnectionState.Disconnected,
-                                statusDetail = "已断开",
+                                statusDetail = Notice(NoticeCode.DISCONNECTED),
                                 connectedPeer = null,
                                 isTransferring = false,
                                 progress = null,
@@ -532,7 +547,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                     if (DocumentsContract.isTreeUri(uri)) DocumentFile.fromTreeUri(appContext, uri)
                     else DocumentFile.fromSingleUri(appContext, uri)
                 }.getOrNull() ?: return@mapNotNull null
-                val name = doc.name ?: uri.lastPathSegment ?: "未命名项目"
+                val name = doc.name ?: uri.lastPathSegment.orEmpty()
                 val size = if (doc.isDirectory) null else doc.length().takeIf { it >= 0L }
                 UiFileItem(
                     id = UUID.randomUUID().toString(),
@@ -566,7 +581,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val lockedIds = lockedItems.map { it.id }.toSet()
         val lockedUris = lockedItems.mapNotNull { it.sourceUriString }.map(Uri::parse)
         if (lockedUris.isEmpty()) {
-            _uiState.update { it.copy(notice = "请先添加文件或文件夹") }
+            _uiState.update { it.copy(notice = Notice(NoticeCode.ADD_FIRST)) }
             return
         }
         val transport = transportFor(mode)
@@ -582,7 +597,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             } catch (err: CancellationException) {
                 throw err
             } catch (err: Exception) {
-                if (generation == connectionGeneration) _uiState.update { it.copy(notice = err.message ?: "发送失败") }
+                if (generation == connectionGeneration) _uiState.update { it.copy(notice = err.asNotice(NoticeCode.SEND_FAILED)) }
             }
         }
     }
@@ -602,11 +617,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         textDraft = TextDraftPolicy.afterSendSucceeded(it.textDraft, draft),
-                        notice = "文字已发送"
+                        notice = Notice(NoticeCode.TEXT_SENT)
                     )
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(notice = err.message ?: "发送文字失败") }
+                _uiState.update { it.copy(notice = err.asNotice(NoticeCode.TEXT_FAILED)) }
             }
         }
     }

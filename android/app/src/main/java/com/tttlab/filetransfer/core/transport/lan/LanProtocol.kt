@@ -1,8 +1,10 @@
 package com.tttlab.filetransfer.core.transport.lan
 
+import com.google.gson.GsonBuilder
+import com.tttlab.filetransfer.core.Notice
+import com.tttlab.filetransfer.core.NoticeCode
 import com.tttlab.filetransfer.core.storage.TransferManifest
 import com.tttlab.filetransfer.core.transport.TransportException
-import com.google.gson.GsonBuilder
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
@@ -31,7 +33,7 @@ enum class LanFrameType(val code: Byte) {
     companion object {
         fun fromCode(code: Byte): LanFrameType =
             entries.firstOrNull { it.code == code }
-                ?: throw TransportException("局域网帧类型无效：${code.toInt() and 0xff}")
+                ?: throw TransportException(Notice(NoticeCode.LAN_TYPE, (code.toInt() and 0xff).toString()))
     }
 }
 
@@ -105,10 +107,10 @@ object LanProtocol {
 
     fun toJsonBytes(value: Any): ByteArray = gson.toJson(value).toByteArray(StandardCharsets.UTF_8)
 
-    fun validateJsonFrameSize(value: Any, label: String): ByteArray {
+    fun validateJsonFrameSize(value: Any, tooLarge: NoticeCode): ByteArray {
         val bytes = toJsonBytes(value)
         if (bytes.size > MAX_FRAME_LENGTH) {
-            throw TransportException("${label}序列化后超出 13 MiB 帧上限。")
+            throw TransportException(Notice(tooLarge))
         }
         return bytes
     }
@@ -118,7 +120,7 @@ object LanProtocol {
     }
 
     fun writeChunk(output: DataOutputStream, index: Int, data: ByteArray) {
-        if (data.size + 4 > MAX_FRAME_LENGTH) throw TransportException("局域网数据块超出 13 MiB 上限。")
+        if (data.size + 4 > MAX_FRAME_LENGTH) throw TransportException(Notice(NoticeCode.LAN_CHUNK))
         val header = ByteArray(9)
         header[0] = LanFrameType.Chunk.code
         ByteBuffer.wrap(header, 1, 8).order(ByteOrder.BIG_ENDIAN).putInt(data.size + 4).putInt(index)
@@ -128,7 +130,7 @@ object LanProtocol {
     }
 
     fun writeFrame(output: DataOutputStream, type: LanFrameType, payload: ByteArray) {
-        if (payload.size > MAX_FRAME_LENGTH) throw TransportException("局域网数据帧超出 13 MiB 上限。")
+        if (payload.size > MAX_FRAME_LENGTH) throw TransportException(Notice(NoticeCode.LAN_FRAME))
         val header = ByteArray(5)
         header[0] = type.code
         ByteBuffer.wrap(header, 1, 4).order(ByteOrder.BIG_ENDIAN).putInt(payload.size)
@@ -141,7 +143,7 @@ object LanProtocol {
         val typeByte = input.readByte()
         val length = input.readInt()
         if (length < 0 || length > MAX_FRAME_LENGTH) {
-            throw TransportException("局域网数据帧无效或超出 13 MiB 上限。")
+            throw TransportException(Notice(NoticeCode.LAN_INVALID))
         }
         val payload = ByteArray(length)
         input.readFully(payload)
@@ -153,7 +155,7 @@ object LanProtocol {
             gson.fromJson(String(payload, StandardCharsets.UTF_8), type)
                 ?: throw IOException("空消息")
         } catch (exception: Exception) {
-            throw TransportException("局域网控制消息无效。", exception)
+            throw TransportException(Notice(NoticeCode.LAN_CONTROL), exception)
         }
 
     fun normalizeIp(address: InetAddress): String {

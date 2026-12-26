@@ -17,6 +17,8 @@ import android.net.wifi.p2p.WifiP2pGroup
 import android.net.wifi.p2p.WifiP2pManager
 import android.os.SystemClock
 import androidx.core.content.ContextCompat
+import com.tttlab.filetransfer.core.Notice
+import com.tttlab.filetransfer.core.NoticeCode
 import com.tttlab.filetransfer.core.transport.TransportException
 import com.tttlab.filetransfer.core.transport.direct.DirectPairAuthentication
 import com.tttlab.filetransfer.core.transport.direct.DirectWifiProfile
@@ -129,11 +131,11 @@ class AndroidWifiDirectManager(context: Context) : WifiDirectPlatform {
             } else {
                 lastReason = result
                 if (result == WifiP2pManager.P2P_UNSUPPORTED) {
-                    throw TransportException("本机不支持 Wi-Fi Direct。")
+                    throw TransportException(Notice(NoticeCode.DIRECT_UNSUPPORTED))
                 }
             }
         }
-        throw TransportException("无法创建 Wi-Fi Direct 网络：${failureName(lastReason)}")
+        throw TransportException(Notice(failureCode(lastReason)))
     }
 
     override fun createSocket(network: Network?): Socket = network?.socketFactory?.createSocket() ?: Socket()
@@ -198,12 +200,12 @@ class AndroidWifiDirectManager(context: Context) : WifiDirectPlatform {
                 }
                 .maxByOrNull { it.level }
         } catch (exception: SecurityException) {
-            throw TransportException("扫描附近设备需要附近设备、精确位置权限并开启系统定位。", exception)
+            throw TransportException(Notice(NoticeCode.SCAN_PERMISSIONS), exception)
         }
     }
 
     private fun requireP2p(): WifiP2pManager =
-        p2p ?: throw TransportException("本机不支持 Wi-Fi Direct。")
+        p2p ?: throw TransportException(Notice(NoticeCode.DIRECT_UNSUPPORTED))
 
     private fun openChannel(): WifiP2pManager.Channel {
         val manager = requireP2p()
@@ -211,11 +213,11 @@ class AndroidWifiDirectManager(context: Context) : WifiDirectPlatform {
         return try {
             manager.initialize(app, app.mainLooper) {
                 if (channelGeneration == generation) channelLost = true
-            } ?: throw TransportException("无法初始化 Wi-Fi Direct 服务。")
+            } ?: throw TransportException(Notice(NoticeCode.DIRECT_INIT))
         } catch (exception: TransportException) {
             throw exception
         } catch (exception: Exception) {
-            throw TransportException("无法初始化 Wi-Fi Direct 服务。", exception)
+            throw TransportException(Notice(NoticeCode.DIRECT_INIT), exception)
         }
     }
 
@@ -223,7 +225,7 @@ class AndroidWifiDirectManager(context: Context) : WifiDirectPlatform {
         if (channelLost || channel == null) {
             replaceChannel()
         }
-        channel ?: throw TransportException("无法初始化 Wi-Fi Direct 服务。")
+        channel ?: throw TransportException(Notice(NoticeCode.DIRECT_INIT))
     }
 
     private fun resetChannel() = synchronized(channelLock) { replaceChannel() }
@@ -246,7 +248,7 @@ class AndroidWifiDirectManager(context: Context) : WifiDirectPlatform {
             }
         }
         if (state == WifiP2pManager.WIFI_P2P_STATE_DISABLED) {
-            throw TransportException("Wi-Fi Direct 当前不可用，请先开启 Wi-Fi。")
+            throw TransportException(Notice(NoticeCode.ENABLE_WIFI))
         }
     }
 
@@ -341,10 +343,10 @@ class AndroidWifiDirectManager(context: Context) : WifiDirectPlatform {
         }
     }
 
-    private fun failureName(reason: Int): String = when (reason) {
-        WifiP2pManager.BUSY -> "系统忙碌"
-        WifiP2pManager.P2P_UNSUPPORTED -> "设备不支持"
-        else -> "系统错误"
+    private fun failureCode(reason: Int): NoticeCode = when (reason) {
+        WifiP2pManager.BUSY -> NoticeCode.DIRECT_BUSY
+        WifiP2pManager.P2P_UNSUPPORTED -> NoticeCode.DIRECT_UNAVAILABLE
+        else -> NoticeCode.DIRECT_CREATE_FAILED
     }
 
     private data class GroupState(val group: WifiP2pGroup?)

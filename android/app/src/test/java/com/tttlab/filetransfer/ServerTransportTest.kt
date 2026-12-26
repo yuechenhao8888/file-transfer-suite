@@ -1,5 +1,8 @@
 package com.tttlab.filetransfer
 
+import com.google.gson.JsonObject
+import com.tttlab.filetransfer.core.Notice
+import com.tttlab.filetransfer.core.NoticeCode
 import com.tttlab.filetransfer.core.identity.Base64Url
 import com.tttlab.filetransfer.core.identity.CryptoCodec
 import com.tttlab.filetransfer.core.identity.IdentityKeyProvider
@@ -22,7 +25,6 @@ import com.tttlab.filetransfer.core.transport.server.ServerTransport
 import com.tttlab.filetransfer.core.transport.server.SessionResponse
 import com.tttlab.filetransfer.core.transport.server.TransferCreateRequest
 import com.tttlab.filetransfer.core.transport.server.TransferResponse
-import com.google.gson.JsonObject
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -101,7 +103,7 @@ private class FakeServerApi(
     override fun setRole(role: String) {
         if (relay.failNextSetRole) {
             relay.failNextSetRole = false
-            throw TransportException("setRole failed")
+            throw TransportException(Notice(NoticeCode.DETAIL, "setRole failed"))
         }
         relay.peers[selfDeviceId] = selfPeer.copy(role = role)
     }
@@ -329,7 +331,7 @@ class ServerTransportTest {
                 withTimeout(3_000) { transportA.sendText("handshake timeout") }
                 fail("Expected handshake timeout")
             } catch (ex: TransportException) {
-                assertTrue(ex.message.orEmpty().contains("超时"))
+                assertEquals(NoticeCode.HANDSHAKE_TIMEOUT, ex.notice.code)
                 assertTrue(f.relay.deletedTransferIds.isNotEmpty())
             }
         } finally {

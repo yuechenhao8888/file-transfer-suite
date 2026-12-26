@@ -1,5 +1,8 @@
 package com.tttlab.filetransfer.core.transport.server
 
+import com.tttlab.filetransfer.core.Notice
+import com.tttlab.filetransfer.core.NoticeCode
+import com.tttlab.filetransfer.core.asNotice
 import com.tttlab.filetransfer.core.identity.Base64Url
 import com.tttlab.filetransfer.core.identity.CryptoCodec
 import com.tttlab.filetransfer.core.identity.CryptoCodec.toHexLower
@@ -101,15 +104,15 @@ class ServerTransport(
                     runCatching { existing.close() }
                 }
                 stopped = false
-                updateState(ConnectionState.Connecting, "正在连接…")
+                updateState(ConnectionState.Connecting, Notice(NoticeCode.STARTING_CONNECTION))
                 val settings = settingsRepository.load()
                 if (!settings.server.hasEndpointConfig) {
-                    updateState(ConnectionState.Error, "未配置服务器")
-                    throw TransportException("请先在设置中填写服务器地址和证书指纹。")
+                    updateState(ConnectionState.Error, Notice(NoticeCode.SERVER_MISSING))
+                    throw TransportException(Notice(NoticeCode.CONFIGURE_SERVER))
                 }
                 if (!settings.server.isAuthorized || !identityProvider.isAvailable(settings.identityKeyAlias)) {
-                    updateState(ConnectionState.Error, "未授权")
-                    throw TransportException("设备尚未完成服务器授权。")
+                    updateState(ConnectionState.Error, Notice(NoticeCode.UNAUTHORIZED))
+                    throw TransportException(Notice(NoticeCode.NEEDS_AUTHORIZATION))
                 }
                 StagingSink.cleanupStale(stagingBaseDir)
                 val client = apiFactory(settings.server.serverUrl, settings.server.serverSpkiSha256)
@@ -140,7 +143,7 @@ class ServerTransport(
                     client.onEvent = null
                     client.onConnectionLost = null
                     runCatching { client.close() }
-                    updateState(ConnectionState.Error, "连接失败")
+                    updateState(ConnectionState.Error, Notice(NoticeCode.CONNECTION_FAILED))
                     throw exception
                 }
             }
@@ -171,7 +174,7 @@ class ServerTransport(
                 transferSignals.values.forEach { it.close() }
                 transferSignals.clear()
                 StagingSink.cleanupStale(stagingBaseDir)
-                _state.value = TransportSnapshot(ConnectionState.Disconnected, "已断开")
+                _state.value = TransportSnapshot(ConnectionState.Disconnected, Notice(NoticeCode.DISCONNECTED))
             }
         }
     }
@@ -203,13 +206,13 @@ class ServerTransport(
 
     private suspend fun sendPlan(plan: TransferPlan) {
         withContext(Dispatchers.IO) {
-            val client = api ?: throw TransportException("尚未连接服务器。")
-            val settings = activeSettings ?: throw TransportException("尚未连接服务器。")
+            val client = api ?: throw TransportException(Notice(NoticeCode.NO_SERVER))
+            val settings = activeSettings ?: throw TransportException(Notice(NoticeCode.NO_SERVER))
             if (plan.manifest.version == 1 && plan.manifest.totalBytes > SourcePlanner.MAX_TRANSFER_BYTES) {
-                throw TransportException("单次传输任务不能超过 20 GiB。")
+                throw TransportException(Notice(NoticeCode.SIZE_LIMIT))
             }
             if (!transferMutex.tryLock()) {
-                throw TransportException("当前已有传输任务正在进行。")
+                throw TransportException(Notice(NoticeCode.BUSY))
             }
             val job = currentCoroutineContext()[Job]
             activeTransferJob = job
@@ -220,11 +223,11 @@ class ServerTransport(
                 .map { TransferItemInfo(it.path.substringAfterLast('/'), it.path, it.type, it.size) }
             var transferId: String? = null
             var completedOk = false
-            var completionMessage = "传输失败"
+            var completionMessage = Notice(NoticeCode.TRANSFER_FAILED)
             var shouldKickReceive = false
 
             try {
-                updateTransferState(if (isMessage) "正在发送文字…" else "正在准备发送…", true, null)
+                updateTransferState(if (isMessage) Notice(NoticeCode.SENDING_TEXT) else Notice(NoticeCode.PREPARING), true, null)
                 client.setRole("send")
                 val peer = waitForReceiverPeer(client, settings)
                 validatePeerCertificate(peer, settings)
@@ -277,7 +280,7 @@ class ServerTransport(
                     nowMs + handshakeTimeoutMs
                 }
 
-                reportProgress(TransferDirection.Send, "等待对端确认…", 0L, plan.manifest.totalBytes, 0, totalChunks)
+                reportProgress(TransferDirection.Send, Notice(NoticeCode.AWAIT_CONFIRMATION), 0L, plan.manifest.totalBytes, 0, totalChunks)
                 val transfer = waitForPeerHandshake(client, id, signal, handshakeDeadlineMs)
                 val receiverHandshake = CryptoCodec.deserialize(
                     Base64Url.decode(transfer.peerHandshake!!),
@@ -295,7 +298,7 @@ class ServerTransport(
                 if (receiverHandshake.sessionNonce != senderHandshake.sessionNonce ||
                     receiverHandshake.noncePrefix != senderHandshake.noncePrefix
                 ) {
-                    throw TransportException("对端握手参数不一致。")
+                    throw TransportException(Notice(NoticeCode.HANDSHAKE_MISMATCH))
                 }
 
                 CryptoCodec.deriveTransferKeys(ephemeral, receiverHandshake, id, myDeviceId, peer.deviceId).use { keys ->
@@ -323,7 +326,7 @@ class ServerTransport(
                         client.putChunk(id, 0, encrypted)
                         completedBytes = plan.manifest.totalBytes
                         completedChunks = 1
-                        reportProgress(TransferDirection.Send, "等待对端确认…", completedBytes, plan.manifest.totalBytes, completedChunks, totalChunks)
+                        reportProgress(TransferDirection.Send, Notice(NoticeCode.AWAIT_CONFIRMATION), completedBytes, plan.manifest.totalBytes, completedChunks, totalChunks)
                     } else {
                         for (file in plan.files) {
                             file.openStream().use { input ->
@@ -343,7 +346,7 @@ class ServerTransport(
                                     client.putChunk(id, chunkIndex, encrypted)
                                     completedBytes += plaintext.size
                                     completedChunks++
-                                    reportProgress(TransferDirection.Send, "发送中…", completedBytes, plan.manifest.totalBytes, completedChunks, totalChunks)
+                                    reportProgress(TransferDirection.Send, Notice(NoticeCode.SENDING), completedBytes, plan.manifest.totalBytes, completedChunks, totalChunks)
                                 }
                             }
                         }
@@ -358,25 +361,25 @@ class ServerTransport(
                     client.putCommit(id, encryptedCommit)
                 }
 
-                reportProgress(TransferDirection.Send, "等待对端校验…", plan.manifest.totalBytes, plan.manifest.totalBytes, totalChunks, totalChunks)
+                reportProgress(TransferDirection.Send, Notice(NoticeCode.AWAIT_VERIFICATION), plan.manifest.totalBytes, plan.manifest.totalBytes, totalChunks, totalChunks)
                 waitForCompletedTerminal(client, id, signal)
 
                 completedOk = true
-                completionMessage = if (isMessage) "文字已送达" else "发送完成"
+                completionMessage = if (isMessage) Notice(NoticeCode.TEXT_DELIVERED) else Notice(NoticeCode.SENT)
                 reportProgress(TransferDirection.Send, completionMessage, plan.manifest.totalBytes, plan.manifest.totalBytes, totalChunks, totalChunks)
             } catch (exception: CancellationException) {
                 val id = transferId
                 val terminal = id?.let { terminalEvents[it] }
                 if (activeCancelledByServer && terminal != null && terminal != "transfer.completed") {
                     val mapped = mapTerminalEvent(terminal)
-                    completionMessage = mapped.message ?: "传输已中断"
+                    completionMessage = mapped.asNotice(NoticeCode.INTERRUPTED)
                     throw mapped
                 }
-                completionMessage = "已取消"
+                completionMessage = Notice(NoticeCode.CANCELLED)
                 if (id != null) runCatching { client.deleteTransfer(id) }
                 throw exception
             } catch (exception: Exception) {
-                completionMessage = exception.message ?: "传输失败"
+                completionMessage = exception.asNotice(NoticeCode.TRANSFER_FAILED)
                 val id = transferId
                 val isTerminalApiError = exception is ApiException && (exception.statusCode == 404 || exception.statusCode == 410)
                 if (id != null && !isTerminalApiError && !terminalEvents.containsKey(id)) {
@@ -453,7 +456,7 @@ class ServerTransport(
         var receivedText: ReceivedTextEvent? = null
         var isMessage = false
         var completedOk = false
-        var completionMessage = "接收失败"
+        var completionMessage = Notice(NoticeCode.RECEIVE_FAILED)
 
         try {
             val transfer = try {
@@ -471,7 +474,7 @@ class ServerTransport(
                 return
             }
 
-            updateTransferState("接收中…", true, null)
+            updateTransferState(Notice(NoticeCode.RECEIVING), true, null)
             val senderHandshake = CryptoCodec.deserialize(
                 Base64Url.decode(transfer.handshake),
                 EndpointHandshake::class.java
@@ -541,11 +544,11 @@ class ServerTransport(
                         CommitDocument::class.java
                     )
                     if (commit.version != 2 || commit.totalBytes != transfer.totalBytes || commit.totalChunks != transfer.totalChunks) {
-                        throw TransportException("文字完整性校验失败。")
+                        throw TransportException(Notice(NoticeCode.TEXT_INTEGRITY))
                     }
                     acknowledgeWithRetry(client, transferId)
                     completedOk = true
-                    completionMessage = "已收到文字"
+                    completionMessage = Notice(NoticeCode.RECEIVED_TEXT)
                     val senderName = _state.value.connectedPeer?.deviceName ?: transfer.senderDeviceId
                     receivedText = ReceivedTextEvent(text, System.currentTimeMillis(), senderName)
                     reportProgress(TransferDirection.Receive, completionMessage, transfer.totalBytes, transfer.totalBytes, 1, 1)
@@ -558,7 +561,7 @@ class ServerTransport(
                 _events.tryEmit(TransportEvent.TransferStarted(TransferDirection.Receive, transferId, items))
                 sink = StagingSink(stagingBaseDir, transferId)
                 sink.prepareDirectories(manifest.entries)
-                reportProgress(TransferDirection.Receive, "接收中…", 0L, transfer.totalBytes, 0, transfer.totalChunks)
+                reportProgress(TransferDirection.Receive, Notice(NoticeCode.RECEIVING), 0L, transfer.totalBytes, 0, transfer.totalChunks)
 
                 var completedBytes = 0L
                 var completedChunks = 0
@@ -587,7 +590,7 @@ class ServerTransport(
                         sink.writeFileChunk(entry, plaintext, part == 0, part == entry.chunkCount - 1)
                         completedBytes += plaintext.size
                         completedChunks++
-                        reportProgress(TransferDirection.Receive, "接收中…", completedBytes, transfer.totalBytes, completedChunks, transfer.totalChunks)
+                        reportProgress(TransferDirection.Receive, Notice(NoticeCode.RECEIVING), completedBytes, transfer.totalBytes, completedChunks, transfer.totalChunks)
                     }
                 }
 
@@ -602,21 +605,21 @@ class ServerTransport(
                     completedBytes != transfer.totalBytes ||
                     completedChunks != transfer.totalChunks
                 ) {
-                    throw TransportException("文件完整性校验失败。")
+                    throw TransportException(Notice(NoticeCode.FILE_INTEGRITY))
                 }
 
                 finalized = sink.finalizeToInbox(manifest.topLevel, manifest.entries, exporterProvider(settings))
                 acknowledgeWithRetry(client, transferId)
                 completedOk = true
-                completionMessage = "接收完成"
+                completionMessage = Notice(NoticeCode.RECEIVED)
                 reportProgress(TransferDirection.Receive, completionMessage, transfer.totalBytes, transfer.totalBytes, transfer.totalChunks, transfer.totalChunks)
             }
         } catch (_: CancellationException) {
-            completionMessage = "接收已取消"
+            completionMessage = Notice(NoticeCode.RECEIVE_CANCELLED)
             sink?.abort()
             runCatching { client.deleteTransfer(transferId) }
         } catch (exception: Exception) {
-            completionMessage = exception.message ?: "接收失败"
+            completionMessage = exception.asNotice(NoticeCode.RECEIVE_FAILED)
             sink?.abort()
             runCatching { client.deleteTransfer(transferId) }
         } finally {
@@ -653,7 +656,7 @@ class ServerTransport(
                 peer.role.equals("send", ignoreCase = true) &&
                 settings.server.deviceId!! > peer.deviceId
             ) {
-                throw TransportException("对端正在同时发送，请稍候重试。")
+                throw TransportException(Notice(NoticeCode.PEER_SENDING))
             }
             delay(500)
         }
@@ -672,7 +675,7 @@ class ServerTransport(
             if (!transfer.peerHandshake.isNullOrEmpty()) return transfer
             val remainingMs = deadlineMs - System.currentTimeMillis()
             if (remainingMs <= 0L) {
-                throw TransportException("等待对端握手确认超时。")
+                throw TransportException(Notice(NoticeCode.HANDSHAKE_TIMEOUT))
             }
             waitSignalOrTimeout(signal, minOf(2_000L, remainingMs))
         }
@@ -787,7 +790,7 @@ class ServerTransport(
         }
         activeTransferJob?.cancel()
         scope.launch(Dispatchers.IO) { runCatching { lostClient.close() } }
-        _state.value = TransportSnapshot(ConnectionState.Error, "连接已中断")
+        _state.value = TransportSnapshot(ConnectionState.Error, Notice(NoticeCode.LOST))
     }
 
     private fun refreshPeer() {
@@ -798,8 +801,8 @@ class ServerTransport(
             if (api !== client || !client.isConnected) return
             updatePeer(peer)
             if (!transferMutex.isLocked) {
-                if (peer == null) updateState(ConnectionState.WaitingForPeer, "等待对端")
-                else updateState(ConnectionState.Connected, "已连接 · ${peer.deviceName}")
+                if (peer == null) updateState(ConnectionState.WaitingForPeer, Notice(NoticeCode.WAITING))
+                else updateState(ConnectionState.Connected, Notice(NoticeCode.CONNECTED_TO, peer.deviceName))
             }
         }
     }
@@ -877,7 +880,7 @@ class ServerTransport(
         }
     }
 
-    private fun updateState(connectionState: ConnectionState, detail: String) {
+    private fun updateState(connectionState: ConnectionState, detail: Notice) {
         _state.value = _state.value.copy(
             connectionState = connectionState,
             statusDetail = detail,
@@ -885,7 +888,7 @@ class ServerTransport(
         )
     }
 
-    private fun updateTransferState(detail: String, transferring: Boolean, progress: TransferProgress?) {
+    private fun updateTransferState(detail: Notice, transferring: Boolean, progress: TransferProgress?) {
         _state.value = _state.value.copy(
             connectionState = if (transferring) ConnectionState.Transferring else ConnectionState.Connected,
             statusDetail = detail,
@@ -896,7 +899,7 @@ class ServerTransport(
 
     private fun reportProgress(
         direction: TransferDirection,
-        stage: String,
+        stage: Notice,
         completedBytes: Long,
         totalBytes: Long,
         completedChunks: Int,

@@ -1,5 +1,8 @@
 package com.tttlab.filetransfer.core.transport.lan
 
+import com.tttlab.filetransfer.core.Notice
+import com.tttlab.filetransfer.core.NoticeCode
+import com.tttlab.filetransfer.core.asNotice
 import com.tttlab.filetransfer.core.identity.Base64Url
 import com.tttlab.filetransfer.core.identity.CryptoCodec
 import com.tttlab.filetransfer.core.identity.CryptoCodec.toHexLower
@@ -144,7 +147,7 @@ class TrustedLanTransport(
                     runCatching { networkSubscription?.close() }
                     networkSubscription = null
                     runCatching { stopNetworkLocked() }
-                    updateState(ConnectionState.Error, exception.message ?: "启动失败", false)
+                    updateState(ConnectionState.Error, exception.asNotice(NoticeCode.STARTUP_FAILED), false)
                     throw exception
                 }
             }
@@ -166,7 +169,7 @@ class TrustedLanTransport(
                 cancelCurrentTransfer()
                 stopNetworkLocked()
                 StagingSink.cleanupStale(stagingBaseDir)
-                _state.value = TransportSnapshot(ConnectionState.Disconnected, "已断开")
+                _state.value = TransportSnapshot(ConnectionState.Disconnected, Notice(NoticeCode.DISCONNECTED))
             }
         }
     }
@@ -177,19 +180,19 @@ class TrustedLanTransport(
 
     override suspend fun sendText(text: String) {
         withContext(Dispatchers.IO) {
-            val session = pair ?: throw TransportException("尚未连接对端设备。")
+            val session = pair ?: throw TransportException(Notice(NoticeCode.NO_PEER))
             val plan = SourcePlanner.buildText(text)
             val crc = Crc32.compute(plan.messageBytes!!)
             val payload = LanProtocol.validateJsonFrameSize(
                 LanTextMessage(session.pairId, session.sessionToken, text, crc),
-                "文字消息"
+                NoticeCode.LARGE_MESSAGE
             )
             withControlSocket(session.peerIp, session.peerPort) { socket ->
                 val output = DataOutputStream(socket.getOutputStream())
                 val input = DataInputStream(socket.getInputStream())
                 LanProtocol.writeFrame(output, LanFrameType.Text, payload)
                 val reply = readReply(input)
-                if (!reply.accepted) throw TransportException("对端未能接收文字。")
+                if (!reply.accepted) throw TransportException(Notice(NoticeCode.TEXT_REJECTED))
             }
         }
     }
@@ -202,16 +205,16 @@ class TrustedLanTransport(
                 .map { TransferItemInfo(it.path.substringAfterLast('/'), it.path, it.type, it.size) }
             val job = coroutineContext[Job]
             val session = stateMutex.withLock {
-                val current = pair ?: throw TransportException("尚未连接对端设备。")
-                if (outgoingJob != null || incoming != null) throw TransportException("当前已有传输任务正在进行。")
+                val current = pair ?: throw TransportException(Notice(NoticeCode.NO_PEER))
+                if (outgoingJob != null || incoming != null) throw TransportException(Notice(NoticeCode.BUSY))
                 outgoingJob = job
                 outgoingTransferId = transferId
                 current
             }
             var completedOk = false
-            var completionMessage = "发送失败"
+            var completionMessage = Notice(NoticeCode.SEND_FAILED)
             try {
-                updateState(ConnectionState.Transferring, "发送中…", true)
+                updateState(ConnectionState.Transferring, Notice(NoticeCode.SENDING), true)
                 _events.tryEmit(TransportEvent.TransferStarted(TransferDirection.Send, transferId, items, plan.sourceItemIds))
                 LanProtocol.connect(session.peerIp, session.peerPort).use { socket ->
                     transferSockets[transferId] = socket
@@ -219,16 +222,16 @@ class TrustedLanTransport(
                     val input = DataInputStream(socket.getInputStream())
                     val offerPayload = LanProtocol.validateJsonFrameSize(
                         LanTransferOffer(session.pairId, session.sessionToken, transferId, plan.manifest),
-                        "传输清单"
+                        NoticeCode.LARGE_MANIFEST
                     )
                     LanProtocol.writeFrame(output, LanFrameType.TransferOffer, offerPayload)
                     val offerReply = readReply(input)
                     if (!offerReply.accepted) {
-                        throw TransportException("对端当前无法接收文件（${offerReply.error ?: "BUSY"}）。")
+                        throw TransportException(Notice(NoticeCode.REJECTED_REASON, offerReply.error ?: "BUSY"))
                     }
                     var completedBytes = 0L
                     var completedChunks = 0
-                    reportProgress(TransferDirection.Send, "发送中…", 0L, plan.manifest.totalBytes, 0, plan.manifest.totalChunks)
+                    reportProgress(TransferDirection.Send, Notice(NoticeCode.SENDING), 0L, plan.manifest.totalBytes, 0, plan.manifest.totalChunks)
                     for (file in plan.files) {
                         val crc = Crc32()
                         file.openStream().use { stream ->
@@ -239,7 +242,7 @@ class TrustedLanTransport(
                                 completedChunks++
                                 reportProgress(
                                     TransferDirection.Send,
-                                    "发送中…",
+                                    Notice(NoticeCode.SENDING),
                                     completedBytes,
                                     plan.manifest.totalBytes,
                                     completedChunks,
@@ -255,9 +258,9 @@ class TrustedLanTransport(
                         LanTransferComplete(session.pairId, session.sessionToken, transferId)
                     )
                     val reply = readReply(input)
-                    if (!reply.accepted) throw TransportException("对端完整性校验失败。")
+                    if (!reply.accepted) throw TransportException(Notice(NoticeCode.PEER_INTEGRITY))
                     completedOk = true
-                    completionMessage = "发送完成"
+                    completionMessage = Notice(NoticeCode.SENT)
                     reportProgress(
                         TransferDirection.Send,
                         completionMessage,
@@ -268,10 +271,10 @@ class TrustedLanTransport(
                     )
                 }
             } catch (exception: CancellationException) {
-                completionMessage = "发送已取消"
+                completionMessage = Notice(NoticeCode.SEND_CANCELLED)
                 throw exception
             } catch (exception: Exception) {
-                completionMessage = exception.message ?: "发送失败"
+                completionMessage = exception.asNotice(NoticeCode.SEND_FAILED)
                 throw exception
             } finally {
                 transferSockets.remove(transferId)
@@ -296,7 +299,7 @@ class TrustedLanTransport(
         val activeIncoming = incoming
         if (activeIncoming != null) {
             runCatching { transferSockets.remove(activeIncoming.transferId)?.close() }
-            abortIncoming(activeIncoming.transferId, "接收已取消")
+            abortIncoming(activeIncoming.transferId, Notice(NoticeCode.RECEIVE_CANCELLED))
         }
     }
 
@@ -331,12 +334,12 @@ class TrustedLanTransport(
         if (current != null && activeWifi?.key == current.key && listener != null) return
         stopNetworkLocked()
         if (current == null) {
-            updateState(ConnectionState.Error, "未连接 Wi-Fi", false)
+            updateState(ConnectionState.Error, Notice(NoticeCode.NO_WIFI), false)
             return
         }
         val settings = settingsRepository.load()
         if (settings.trustedNetworks.none { it.key == current.key }) {
-            updateState(ConnectionState.Error, "当前 Wi-Fi 未信任", false)
+            updateState(ConnectionState.Error, Notice(NoticeCode.UNTRUSTED_WIFI), false)
             return
         }
         startNetworkLocked(current)
@@ -360,8 +363,8 @@ class TrustedLanTransport(
             disc.start(scope, myDiscoveryId, localDeviceId, settings.deviceName, port)
         } catch (exception: Exception) {
             runCatching { server.close() }
-            updateState(ConnectionState.Error, exception.message ?: "无法启动局域网", false)
-            throw TransportException(exception.message ?: "无法启动局域网发现。", exception)
+            updateState(ConnectionState.Error, exception.asNotice(NoticeCode.LAN_FAILED), false)
+            throw TransportException(exception.asNotice(NoticeCode.LAN_DISCOVERY), exception)
         }
         activeWifi = wifi
         listener = server
@@ -370,7 +373,7 @@ class TrustedLanTransport(
         discovery = disc
         acceptJob = scope.launch(Dispatchers.IO) { acceptLoop(server) }
         heartbeatJob = scope.launch(Dispatchers.IO) { heartbeatLoop() }
-        updateState(ConnectionState.WaitingForPeer, "等待对端", false)
+        updateState(ConnectionState.WaitingForPeer, Notice(NoticeCode.WAITING), false)
     }
 
     private suspend fun stopNetworkLocked() {
@@ -401,7 +404,7 @@ class TrustedLanTransport(
         transferSockets.clear()
         discoveryId = null
         activeWifi = null
-        releasePair("已断开")
+        releasePair(Notice(NoticeCode.DISCONNECTED))
     }
 
     private suspend fun acceptLoop(server: ServerSocket) {
@@ -434,7 +437,7 @@ class TrustedLanTransport(
                     if (matchesPair(control.pairId, control.sessionToken, remoteIp) &&
                         control.deviceId.equals(pair?.peerDeviceId, ignoreCase = true)
                     ) {
-                        releasePair("对端已断开")
+                        releasePair(Notice(NoticeCode.PEER_LEFT))
                     }
                 }
                 LanFrameType.Text -> {
@@ -481,7 +484,7 @@ class TrustedLanTransport(
         } finally {
             if (activeTransferId != null) transferSockets.remove(activeTransferId)
             if (activeTransferId != null && !transferFinished) {
-                abortIncoming(activeTransferId, "接收已中断")
+                abortIncoming(activeTransferId, Notice(NoticeCode.RECEIVE_INTERRUPTED))
             }
             clients.remove(client)
             runCatching { client.close() }
@@ -737,7 +740,7 @@ class TrustedLanTransport(
         )
         _state.value = _state.value.copy(
             connectionState = ConnectionState.AwaitingPairConfirmation,
-            statusDetail = "等待确认 · $peerDeviceName",
+            statusDetail = Notice(NoticeCode.CONFIRM_PEER, peerDeviceName),
             pendingPairConfirmation = req
         )
         return try {
@@ -777,7 +780,7 @@ class TrustedLanTransport(
             val shortFp = CryptoCodec.formatShortFingerprint(CryptoCodec.publicKeyFingerprint(session.peerPublicKey))
             _state.value = TransportSnapshot(
                 connectionState = ConnectionState.Connected,
-                statusDetail = "已连接 · ${session.peerName}",
+                statusDetail = Notice(NoticeCode.CONNECTED_TO, session.peerName),
                 connectedPeer = PeerInfo(session.peerDeviceId, session.peerName, shortFp),
                 isTransferring = false
             )
@@ -811,9 +814,9 @@ class TrustedLanTransport(
                     .map { TransferItemInfo(it.path.substringAfterLast('/'), it.path, it.type, it.size) }
                 incoming = ReceiveContext(offer.transferId, offer.manifest, createdSink, items)
                 sink = null
-                updateState(ConnectionState.Transferring, "接收中…", true)
+                updateState(ConnectionState.Transferring, Notice(NoticeCode.RECEIVING), true)
                 _events.tryEmit(TransportEvent.TransferStarted(TransferDirection.Receive, offer.transferId, items))
-                reportProgress(TransferDirection.Receive, "接收中…", 0L, offer.manifest.totalBytes, 0, offer.manifest.totalChunks)
+                reportProgress(TransferDirection.Receive, Notice(NoticeCode.RECEIVING), 0L, offer.manifest.totalBytes, 0, offer.manifest.totalChunks)
                 true
             } catch (_: Exception) {
                 runCatching { sink?.abort() }
@@ -842,7 +845,7 @@ class TrustedLanTransport(
             ctx.completedBytes += data.size
             reportProgress(
                 TransferDirection.Receive,
-                "接收中…",
+                Notice(NoticeCode.RECEIVING),
                 ctx.completedBytes,
                 ctx.manifest.totalBytes,
                 ctx.nextChunkIndex,
@@ -872,7 +875,7 @@ class TrustedLanTransport(
             return false
         }
         var ok = false
-        var message = "文件校验失败"
+        var message = Notice(NoticeCode.VERIFICATION_FAILED)
         var finalized: List<FinalizedItem> = emptyList()
         try {
             ctx.mutex.withLock {
@@ -886,7 +889,7 @@ class TrustedLanTransport(
                         val settings = settingsRepository.load()
                         finalized = ctx.sink.finalizeToInbox(ctx.manifest.topLevel, ctx.manifest.entries, exporterProvider(settings))
                         ok = true
-                        message = "接收完成"
+                        message = Notice(NoticeCode.RECEIVED)
                         reportProgress(
                             TransferDirection.Receive,
                             message,
@@ -900,7 +903,7 @@ class TrustedLanTransport(
                     }
                 } catch (exception: Exception) {
                     ok = false
-                    message = exception.message ?: "保存接收文件失败"
+                    message = exception.asNotice(NoticeCode.SAVE_FAILED)
                     ctx.sink.abort()
                 } finally {
                     if (incoming === ctx) incoming = null
@@ -918,7 +921,7 @@ class TrustedLanTransport(
         return ok
     }
 
-    private suspend fun abortIncoming(transferId: String, reason: String) {
+    private suspend fun abortIncoming(transferId: String, reason: Notice) {
         val ctx = stateMutex.withLock {
             val current = incoming
             if (current == null || current.transferId != transferId) return
@@ -941,12 +944,12 @@ class TrustedLanTransport(
         while (started && listener != null) {
             delay(2_000)
             if (pair != null && System.currentTimeMillis() - lastPeerHeartbeatMs > 5_000L) {
-                releasePair("等待对端")
+                releasePair(Notice(NoticeCode.WAITING))
             }
         }
     }
 
-    private suspend fun releasePair(detail: String) {
+    private suspend fun releasePair(detail: Notice) {
         val activeIncoming = stateMutex.withLock {
             pair = null
             val inc = incoming
@@ -960,7 +963,7 @@ class TrustedLanTransport(
             }
             _events.tryEmit(
                 TransportEvent.TransferCompleted(
-                    TransferCompletedEvent(TransferDirection.Receive, activeIncoming.transferId, false, "连接已断开", emptyList(), activeIncoming.items)
+                    TransferCompletedEvent(TransferDirection.Receive, activeIncoming.transferId, false, Notice(NoticeCode.CONNECTION_LOST), emptyList(), activeIncoming.items)
                 )
             )
         }
@@ -976,14 +979,14 @@ class TrustedLanTransport(
             val shortFp = CryptoCodec.formatShortFingerprint(CryptoCodec.publicKeyFingerprint(session.peerPublicKey))
             _state.value = _state.value.copy(
                 connectionState = ConnectionState.Connected,
-                statusDetail = "已连接 · ${session.peerName}",
+                statusDetail = Notice(NoticeCode.CONNECTED_TO, session.peerName),
                 connectedPeer = PeerInfo(session.peerDeviceId, session.peerName, shortFp),
                 isTransferring = false
             )
         } else if (listener != null) {
             _state.value = _state.value.copy(
                 connectionState = ConnectionState.WaitingForPeer,
-                statusDetail = "等待对端",
+                statusDetail = Notice(NoticeCode.WAITING),
                 connectedPeer = null,
                 isTransferring = false
             )
@@ -1014,7 +1017,7 @@ class TrustedLanTransport(
         _state.value = _state.value.copy(pendingPairConfirmation = null)
     }
 
-    private fun updateState(connectionState: ConnectionState, detail: String, transferring: Boolean) {
+    private fun updateState(connectionState: ConnectionState, detail: Notice, transferring: Boolean) {
         _state.value = _state.value.copy(
             connectionState = connectionState,
             statusDetail = detail,
@@ -1024,7 +1027,7 @@ class TrustedLanTransport(
 
     private fun reportProgress(
         direction: TransferDirection,
-        stage: String,
+        stage: Notice,
         completedBytes: Long,
         totalBytes: Long,
         completedChunks: Int,
@@ -1037,7 +1040,7 @@ class TrustedLanTransport(
 
     private fun readReply(input: DataInputStream): LanProtocolReply {
         val frame = LanProtocol.readFrame(input)
-        if (frame.type != LanFrameType.Reply) throw TransportException("对端返回了无效响应。")
+        if (frame.type != LanFrameType.Reply) throw TransportException(Notice(NoticeCode.BAD_REPLY))
         return LanProtocol.decode(frame.payload, LanProtocolReply::class.java)
     }
 

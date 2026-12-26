@@ -9,7 +9,6 @@ import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -45,9 +44,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import com.tttlab.filetransfer.R
 import com.tttlab.filetransfer.ui.theme.BorderSoft
 import com.tttlab.filetransfer.ui.theme.BrandBlue
 import com.tttlab.filetransfer.ui.theme.ErrorRed
@@ -96,9 +99,9 @@ fun SettingsScreen(
                 .padding(horizontal = 8.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onBack) { Text("返回") }
+            TextButton(onClick = onBack) { Text(stringResource(R.string.back)) }
             Text(
-                text = "设置",
+                text = stringResource(R.string.settings),
                 style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.weight(1f)
             )
@@ -112,7 +115,7 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
                 modifier = Modifier.padding(end = 8.dp)
             ) {
-                Text("保存")
+                Text(stringResource(R.string.save))
             }
         }
 
@@ -124,11 +127,11 @@ fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item {
-                SectionCard(title = "通用") {
+                SectionCard(title = stringResource(R.string.general)) {
                     OutlinedTextField(
                         value = deviceNameInput,
                         onValueChange = { deviceNameInput = it },
-                        label = { Text("设备名称") },
+                        label = { Text(stringResource(R.string.device_name)) },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -138,15 +141,15 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("收件目录", style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.inbox), style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                text = state.settings.inboxDisplayName ?: "未选择",
+                                text = state.settings.inboxDisplayName ?: stringResource(if (state.settings.hasInbox) R.string.inbox_selected else R.string.not_selected),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
                         }
-                        OutlinedButton(onClick = onPickInbox) {
-                            Text(if (state.settings.hasInbox) "更换" else "选择")
+                        OutlinedButton(onClick = onPickInbox, modifier = Modifier.width(100.dp)) {
+                            Text(if (state.settings.hasInbox) stringResource(R.string.change) else stringResource(R.string.choose))
                         }
                     }
                 }
@@ -154,14 +157,14 @@ fun SettingsScreen(
 
             item {
                 SectionCard(
-                    title = "服务器",
+                    title = stringResource(R.string.server),
                     headerAction = if (isAuthorized) {
                         {
                             TextButton(
                                 onClick = { editingServer = !editingServer },
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                             ) {
-                                Text(if (editingServer) "锁定" else "修改")
+                                Text(if (editingServer) stringResource(R.string.lock) else stringResource(R.string.edit))
                             }
                         }
                     } else null
@@ -169,7 +172,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = serverUrlInput,
                         onValueChange = { serverUrlInput = it },
-                        label = { Text("服务器地址（HTTPS）") },
+                        label = { Text(stringResource(R.string.server_address)) },
                         enabled = !isAuthorized || editingServer,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -177,7 +180,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = serverSpkiInput,
                         onValueChange = { serverSpkiInput = it },
-                        label = { Text("服务器证书指纹") },
+                        label = { Text(stringResource(R.string.server_pin)) },
                         enabled = !isAuthorized || editingServer,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -185,7 +188,7 @@ fun SettingsScreen(
 
                     if (isAuthorized) {
                         Text(
-                            text = "已授权 · ${state.settings.server.deviceId.orEmpty().take(12).uppercase()}",
+                            text = stringResource(R.string.authorized_id, state.settings.server.deviceId.orEmpty().take(12).uppercase()),
                             style = MaterialTheme.typography.bodySmall,
                             color = ReadyGreen,
                             fontFamily = FontFamily.Monospace
@@ -198,16 +201,18 @@ fun SettingsScreen(
                             if (state.enrollmentBusy) {
                                 OutlinedButton(
                                     onClick = onCancelEnrollment,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                                     modifier = Modifier.weight(1f)
-                                ) { Text("取消申请") }
+                                ) { Text(stringResource(R.string.cancel_request)) }
                             } else {
                                 OutlinedButton(
                                     onClick = { onStartEnrollment(serverUrlInput, serverSpkiInput, deviceNameInput) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 8.dp),
                                     modifier = Modifier.weight(1f)
-                                ) { Text("重新申请") }
+                                ) { Text(stringResource(R.string.request_again)) }
                             }
-                            TextButton(onClick = onClearServerAuth) {
-                                Text("清除授权", color = ErrorRed)
+                            TextButton(onClick = onClearServerAuth, modifier = Modifier.width(144.dp), contentPadding = PaddingValues(horizontal = 4.dp, vertical = 8.dp)) {
+                                Text(stringResource(R.string.clear_auth), color = ErrorRed)
                             }
                         }
                     } else {
@@ -215,30 +220,30 @@ fun SettingsScreen(
                             OutlinedButton(
                                 onClick = onCancelEnrollment,
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("取消申请") }
+                            ) { Text(stringResource(R.string.cancel_request)) }
                         } else {
                             Button(
                                 onClick = { onStartEnrollment(serverUrlInput, serverSpkiInput, deviceNameInput) },
                                 modifier = Modifier.fillMaxWidth()
-                            ) { Text("申请授权") }
+                            ) { Text(stringResource(R.string.request_auth)) }
                         }
                     }
 
                     state.enrollment?.let { enr ->
                         HorizontalDivider()
-                        Text("核对码：${enr.comparisonCode}", style = MaterialTheme.typography.titleMedium, color = BrandBlue, fontFamily = FontFamily.Monospace)
-                        Text("申请编号：${enr.enrollmentId}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = TextSecondary)
-                        Text("设备指纹：${enr.publicKeyFingerprint.take(16).uppercase()}", style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = TextSecondary)
+                        Text(stringResource(R.string.verification_code, enr.comparisonCode), style = MaterialTheme.typography.titleMedium, color = BrandBlue, fontFamily = FontFamily.Monospace)
+                        Text(stringResource(R.string.request_id, enr.enrollmentId), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = TextSecondary)
+                        Text(stringResource(R.string.device_fingerprint, enr.publicKeyFingerprint.take(16).uppercase()), style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = TextSecondary)
                     }
 
                     state.enrollmentStatus?.let {
-                        Text(it, style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text(it.resolve(), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     }
                 }
             }
 
             item {
-                SectionCard(title = "可信局域网") {
+                SectionCard(title = stringResource(R.string.lan_mode)) {
                     val context = LocalContext.current
                     val current = state.currentWifi
                     val isCurrentTrusted = current != null && state.settings.trustedNetworks.any { it.key == current.key }
@@ -251,9 +256,9 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("当前 Wi-Fi", style = MaterialTheme.typography.bodyMedium)
+                            Text(stringResource(R.string.current_wifi), style = MaterialTheme.typography.bodyMedium)
                             Text(
-                                text = current?.displayName ?: "未连接 Wi-Fi",
+                                text = current?.displayName ?: stringResource(R.string.no_wifi),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary
                             )
@@ -261,14 +266,14 @@ fun SettingsScreen(
                         if (current != null) {
                             if (isCurrentTrusted) {
                                 Text(
-                                    text = "已信任",
+                                    text = stringResource(R.string.trusted),
                                     style = MaterialTheme.typography.labelLarge,
                                     color = ReadyGreen,
                                     fontWeight = FontWeight.Medium
                                 )
                             } else {
                                 Button(onClick = onTrustCurrentWifi) {
-                                    Text("信任")
+                                    Text(stringResource(R.string.trust))
                                 }
                             }
                         }
@@ -281,11 +286,11 @@ fun SettingsScreen(
                         ) {
                             Text(
                                 text = if (!fineLocationGranted) {
-                                    "缺少精确位置权限，无法读取 Wi-Fi 名称"
+                                    stringResource(R.string.location_needed)
                                 } else if (!locationEnabled) {
-                                    "请开启系统位置信息以读取 Wi-Fi 名称"
+                                    stringResource(R.string.location_off)
                                 } else {
-                                    "暂未获取到 Wi-Fi 名称，已按网关识别"
+                                    stringResource(R.string.gateway_fallback)
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = TextSecondary,
@@ -293,7 +298,7 @@ fun SettingsScreen(
                             )
                             if (!fineLocationGranted) {
                                 OutlinedButton(onClick = onRequestPermissions) {
-                                    Text("授权")
+                                    Text(stringResource(R.string.allow))
                                 }
                             }
                         }
@@ -306,20 +311,20 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "缺少本地网络权限",
+                                text = stringResource(R.string.local_permission),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ErrorRed,
                                 modifier = Modifier.weight(1f)
                             )
                             OutlinedButton(onClick = onRequestLocalNetworkPermission) {
-                                Text("授权")
+                                Text(stringResource(R.string.allow))
                             }
                         }
                     }
 
                     if (state.settings.trustedNetworks.isNotEmpty()) {
                         HorizontalDivider()
-                        Text("已信任 Wi-Fi", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = TextSecondary)
+                        Text(stringResource(R.string.trusted_wifi), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = TextSecondary)
                         state.settings.trustedNetworks.forEach { net ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -330,7 +335,7 @@ fun SettingsScreen(
                                     onClick = { onRemoveTrustedWifi(net.key) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    Text("移除", color = ErrorRed)
+                                    Text(stringResource(R.string.remove), color = ErrorRed)
                                 }
                             }
                         }
@@ -338,7 +343,7 @@ fun SettingsScreen(
 
                     if (state.settings.trustedLanPeers.isNotEmpty()) {
                         HorizontalDivider()
-                        Text("已信任设备", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = TextSecondary)
+                        Text(stringResource(R.string.trusted_devices), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium, color = TextSecondary)
                         state.settings.trustedLanPeers.forEach { peer ->
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -352,7 +357,7 @@ fun SettingsScreen(
                                     onClick = { onRemoveTrustedLanPeer(peer.deviceId) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    Text("删除", color = ErrorRed)
+                                    Text(stringResource(R.string.forget), color = ErrorRed)
                                 }
                             }
                         }
@@ -363,7 +368,7 @@ fun SettingsScreen(
             item {
                 SectionCard(title = "Wi-Fi Direct") {
                     if (state.settings.directKnownDevices.isEmpty()) {
-                        Text("暂无已知设备", style = MaterialTheme.typography.bodySmall, color = TextSecondary)
+                        Text(stringResource(R.string.no_devices), style = MaterialTheme.typography.bodySmall, color = TextSecondary)
                     } else {
                         state.settings.directKnownDevices.forEach { dev ->
                             Row(
@@ -378,7 +383,7 @@ fun SettingsScreen(
                                     onClick = { onRemoveDirectDevice(dev.deviceId) },
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
-                                    Text("删除", color = ErrorRed)
+                                    Text(stringResource(R.string.forget), color = ErrorRed)
                                 }
                             }
                         }
@@ -391,13 +396,13 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "缺少运行时权限",
+                                text = stringResource(R.string.runtime_permissions),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = ErrorRed,
                                 modifier = Modifier.weight(1f)
                             )
                             OutlinedButton(onClick = onRequestPermissions) {
-                                Text("授权")
+                                Text(stringResource(R.string.allow))
                             }
                         }
                     }
@@ -408,7 +413,7 @@ fun SettingsScreen(
                 item {
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "本机指纹：$fp",
+                        text = stringResource(R.string.local_fingerprint, fp),
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = TextSecondary,
@@ -424,8 +429,6 @@ fun SettingsScreen(
     }
 }
 
-private const val ABOUT_APP_NAME = "文件传输"
-private const val ABOUT_APP_SUMMARY = "支持服务器、局域网与直连的跨设备文件及文字传输工具。"
 private const val ABOUT_APPS_URL = "https://apps.tttlab.com"
 private const val ABOUT_WEB_URL = "https://www.tttlab.com"
 private const val ABOUT_EMAIL = "contact@tttlab.com"
@@ -462,7 +465,7 @@ private fun AboutSectionCard() {
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
             info.versionName
-        }.getOrNull().orEmpty().ifBlank { "2.1" }
+        }.getOrNull().orEmpty().ifBlank { "2.2" }
         formatAboutVersion(raw)
     }
     var emailCopied by remember { mutableStateOf(false) }
@@ -474,13 +477,13 @@ private fun AboutSectionCard() {
         }
     }
 
-    SectionCard(title = "关于本软件") {
+    SectionCard(title = stringResource(R.string.about)) {
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = ABOUT_APP_NAME,
+                text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = TextPrimary
@@ -503,14 +506,14 @@ private fun AboutSectionCard() {
         }
 
         Text(
-            text = ABOUT_APP_SUMMARY,
+            text = stringResource(R.string.app_summary),
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary
         )
 
         HorizontalDivider()
 
-        AboutInfoRow(label = "软件发布") {
+        AboutInfoRow(label = stringResource(R.string.releases)) {
             Text(
                 text = "${displayAboutUrl(ABOUT_APPS_URL)} ↗",
                 style = MaterialTheme.typography.bodyMedium,
@@ -523,7 +526,7 @@ private fun AboutSectionCard() {
             )
         }
 
-        AboutInfoRow(label = "在线工具") {
+        AboutInfoRow(label = stringResource(R.string.website)) {
             Text(
                 text = "${displayAboutUrl(ABOUT_WEB_URL)} ↗",
                 style = MaterialTheme.typography.bodyMedium,
@@ -537,7 +540,7 @@ private fun AboutSectionCard() {
         }
 
         AboutInfoRow(
-            label = "联系邮箱",
+            label = stringResource(R.string.email),
             trailing = {
                 Surface(
                     color = if (emailCopied) InfoBlueBg else SurfaceWhite,
@@ -557,11 +560,12 @@ private fun AboutSectionCard() {
                         }
                 ) {
                     Text(
-                        text = if (emailCopied) "已复制" else "复制",
+                        text = if (emailCopied) stringResource(R.string.copied) else stringResource(R.string.copy),
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = if (emailCopied) FontWeight.SemiBold else FontWeight.Medium,
                         color = if (emailCopied) BrandBlue else TextSecondary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.width(60.dp).padding(vertical = 4.dp)
                     )
                 }
             }
@@ -570,7 +574,6 @@ private fun AboutSectionCard() {
                 Text(
                     text = ABOUT_EMAIL,
                     style = MaterialTheme.typography.bodyMedium,
-                    fontFamily = FontFamily.Monospace,
                     color = TextPrimary
                 )
             }
@@ -600,7 +603,7 @@ private fun AboutInfoRow(
             text = label,
             style = MaterialTheme.typography.bodySmall,
             color = TextSecondary,
-            modifier = Modifier.width(68.dp)
+            modifier = Modifier.width(60.dp)
         )
         Column(modifier = Modifier.weight(1f)) {
             content()

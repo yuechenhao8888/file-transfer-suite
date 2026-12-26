@@ -1,12 +1,14 @@
 package com.tttlab.filetransfer.core.transport.server
 
+import com.google.gson.GsonBuilder
+import com.tttlab.filetransfer.core.Notice
+import com.tttlab.filetransfer.core.NoticeCode
 import com.tttlab.filetransfer.core.identity.Base64Url
 import com.tttlab.filetransfer.core.identity.CryptoCodec
 import com.tttlab.filetransfer.core.identity.IdentityKeyProvider
 import com.tttlab.filetransfer.core.storage.AppSettings
 import com.tttlab.filetransfer.core.storage.SettingsValidator
 import com.tttlab.filetransfer.core.transport.TransportException
-import com.google.gson.GsonBuilder
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -102,7 +104,7 @@ class OkHttpServerApi private constructor(
         val alias = settings.identityKeyAlias
         val deviceId = settings.server.deviceId
         if (!settings.server.isAuthorized || alias.isNullOrBlank() || deviceId.isNullOrBlank()) {
-            throw TransportException("设备尚未完成服务器授权。")
+            throw TransportException(Notice(NoticeCode.NEEDS_AUTHORIZATION))
         }
         val challenge = postJson("api/v1/sessions/challenge", ChallengeRequest(deviceId), null, ChallengeResponse::class.java)
         val message = CryptoCodec.sessionMessage(
@@ -253,7 +255,7 @@ class OkHttpServerApi private constructor(
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 if (!opened.get()) {
-                    openSignal.completeExceptionally(TransportException("无法建立服务器事件连接。", t))
+                    openSignal.completeExceptionally(TransportException(Notice(NoticeCode.EVENT_CONNECTION), t))
                     return
                 }
                 notifyLost()
@@ -266,7 +268,7 @@ class OkHttpServerApi private constructor(
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 if (!opened.get()) {
-                    openSignal.completeExceptionally(TransportException("服务器事件连接在建立前已关闭。"))
+                    openSignal.completeExceptionally(TransportException(Notice(NoticeCode.EVENTS_CLOSED)))
                     return
                 }
                 notifyLost()
@@ -277,16 +279,16 @@ class OkHttpServerApi private constructor(
             openSignal.get(wsOpenTimeoutMs, TimeUnit.MILLISECONDS)
         } catch (exception: TimeoutException) {
             runCatching { disconnect() }
-            throw TransportException("等待服务器事件通道建连超时。", exception)
+            throw TransportException(Notice(NoticeCode.EVENTS_TIMEOUT), exception)
         } catch (exception: ExecutionException) {
             runCatching { disconnect() }
             val cause = exception.cause
             if (cause is TransportException) throw cause
-            throw TransportException("无法建立服务器事件连接。", cause ?: exception)
+            throw TransportException(Notice(NoticeCode.EVENT_CONNECTION), cause ?: exception)
         } catch (exception: Exception) {
             runCatching { disconnect() }
             if (exception is InterruptedException) Thread.currentThread().interrupt()
-            throw TransportException("无法建立服务器事件连接。", exception)
+            throw TransportException(Notice(NoticeCode.EVENT_CONNECTION), exception)
         }
         heartbeatFuture?.cancel(true)
         heartbeatFuture = heartbeatExecutor.scheduleAtFixedRate({
@@ -315,18 +317,18 @@ class OkHttpServerApi private constructor(
             authorized(path).get().build()
         }.use { response ->
             ensureSuccess(response)
-            response.body?.bytes() ?: throw TransportException("服务器返回内容为空。")
+            response.body?.bytes() ?: throw TransportException(Notice(NoticeCode.EMPTY_RESPONSE))
         }
 
     private fun authorized(path: String): Request.Builder =
         Request.Builder().url(url(path)).header("Authorization", "Bearer ${requireToken()}")
 
-    private fun requireToken(): String = accessToken ?: throw TransportException("尚未连接到服务器。")
+    private fun requireToken(): String = accessToken ?: throw TransportException(Notice(NoticeCode.SERVER_DISCONNECTED))
 
     private fun execute(request: Request): Response = try {
         client.newCall(request).execute()
     } catch (exception: Exception) {
-        throw TransportException("无法连接服务器。", exception)
+        throw TransportException(Notice(NoticeCode.SERVER_UNREACHABLE), exception)
     }
 
     private fun executeWithRetry(factory: () -> Request): Response {
@@ -350,7 +352,7 @@ class OkHttpServerApi private constructor(
         val body = response.body?.string() ?: throw IllegalStateException("Empty body")
         gson.fromJson(body, type) ?: throw IllegalStateException("Null JSON")
     } catch (exception: Exception) {
-        throw TransportException("服务器返回的数据格式无效。", exception)
+        throw TransportException(Notice(NoticeCode.RESPONSE_INVALID), exception)
     }
 
     private fun ensureSuccess(response: Response) {
@@ -365,7 +367,7 @@ class OkHttpServerApi private constructor(
 
     private fun safeSegment(value: String): String =
         value.takeIf { it.isNotEmpty() && it.all { c -> c.isLetterOrDigit() || c == '-' || c == '_' } }
-            ?: throw TransportException("请求标识符无效。")
+            ?: throw TransportException(Notice(NoticeCode.REQUEST_INVALID))
 
     private class PinnedTrustManager(private val expectedPin: ByteArray) : X509TrustManager {
         override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {

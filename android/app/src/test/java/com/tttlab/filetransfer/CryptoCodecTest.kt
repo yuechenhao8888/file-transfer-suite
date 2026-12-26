@@ -1,5 +1,6 @@
 package com.tttlab.filetransfer
 
+import com.tttlab.filetransfer.core.NoticeCode
 import com.tttlab.filetransfer.core.identity.Base64Url
 import com.tttlab.filetransfer.core.identity.CryptoCodec
 import com.tttlab.filetransfer.core.identity.IdentityKeyProvider
@@ -223,7 +224,7 @@ class CryptoCodecTest {
         val worstText = "\u0001".repeat(SourcePlanner.MAX_MESSAGE_BYTES)
         val lanBytes = LanProtocol.validateJsonFrameSize(
             LanTextMessage("pair", "token", worstText, 123L),
-            "文字消息"
+            NoticeCode.LARGE_MESSAGE
         )
         assertTrue(lanBytes.size > 9 * 1024 * 1024)
         assertTrue(lanBytes.size <= LanProtocol.MAX_FRAME_LENGTH)
@@ -234,7 +235,7 @@ class CryptoCodecTest {
 
         val directBytes = DirectProtocol.validateJsonFrameSize(
             DirectTextMessage("pair", "link", worstText, 123L, "tag"),
-            "文字消息"
+            NoticeCode.LARGE_MESSAGE
         )
         assertTrue(directBytes.size > 9 * 1024 * 1024)
         assertTrue(directBytes.size <= DirectProtocol.MAX_FRAME_LENGTH)
@@ -246,7 +247,7 @@ class CryptoCodecTest {
         try {
             LanProtocol.validateJsonFrameSize(
                 LanTextMessage("pair", "token", "a".repeat(LanProtocol.MAX_FRAME_LENGTH + 1), 0L),
-                "文字消息"
+                NoticeCode.LARGE_MESSAGE
             )
             fail("Expected oversized JSON rejection")
         } catch (_: TransportException) {
