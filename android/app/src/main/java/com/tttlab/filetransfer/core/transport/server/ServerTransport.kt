@@ -42,6 +42,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -115,13 +116,20 @@ class ServerTransport(
                 client.onEvent = ::onServerEvent
                 client.onConnectionLost = { onConnectionLost(client) }
                 try {
-                    client.connect(settings, identityProvider)
-                    synchronized(apiLock) {
-                        api = client
-                        activeSettings = settings
+                    suspendCancellableCoroutine<Unit> { startup ->
+                        startup.invokeOnCancellation { scope.launch { runCatching { client.disconnect() } } }
+                        startup.resumeWith(runCatching {
+                            client.connect(settings, identityProvider)
+                            startup.context.ensureActive()
+                            synchronized(apiLock) {
+                                api = client
+                                activeSettings = settings
+                            }
+                            client.setRole("receive")
+                            startup.context.ensureActive()
+                            refreshPeer()
+                        })
                     }
-                    client.setRole("receive")
-                    refreshPeer()
                 } catch (exception: Exception) {
                     synchronized(apiLock) {
                         if (api === client) {
@@ -786,10 +794,13 @@ class ServerTransport(
         val client = api ?: return
         if (!client.isConnected) return
         val peer = runCatching { client.getPeer() }.getOrNull()
-        updatePeer(peer)
-        if (!transferMutex.isLocked) {
-            if (peer == null) updateState(ConnectionState.WaitingForPeer, "等待对端")
-            else updateState(ConnectionState.Connected, "已连接 · ${peer.deviceName}")
+        synchronized(apiLock) {
+            if (api !== client || !client.isConnected) return
+            updatePeer(peer)
+            if (!transferMutex.isLocked) {
+                if (peer == null) updateState(ConnectionState.WaitingForPeer, "等待对端")
+                else updateState(ConnectionState.Connected, "已连接 · ${peer.deviceName}")
+            }
         }
     }
 
@@ -803,10 +814,14 @@ class ServerTransport(
         if (stopped || client == null || !client.isConnected) return false
         val hasPending = synchronized(receiveQueueLock) { pendingReceiveTransferId != null }
         if (hasPending) return true
-        runCatching {
-            client.setRole("receive")
-            refreshPeer()
+        repeat(2) {
+            if (stopped || api !== client || transferMutex.isLocked) return false
+            if (runCatching { client.setRole("receive") }.isSuccess) {
+                refreshPeer()
+                return false
+            }
         }
+        onConnectionLost(client)
         return false
     }
 

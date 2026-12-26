@@ -720,7 +720,10 @@ private fun formatTime(epochMs: Long): String =
     SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(epochMs))
 
 private fun copyToClipboard(context: Context, text: String) {
-    val clipboard = context.getSystemService(ClipboardManager::class.java)
-    clipboard?.setPrimaryClip(ClipData.newPlainText("text", text))
-    Toast.makeText(context, "已复制", Toast.LENGTH_SHORT).show()
+    val copied = runCatching {
+        val clipboard = checkNotNull(context.getSystemService(ClipboardManager::class.java))
+        clipboard.setPrimaryClip(ClipData.newPlainText("text", text))
+    }.isSuccess
+    val message = if (copied) "已复制" else "文字过长超出系统剪贴板上限，请长按分段选中复制"
+    Toast.makeText(context, message, if (copied) Toast.LENGTH_SHORT else Toast.LENGTH_LONG).show()
 }

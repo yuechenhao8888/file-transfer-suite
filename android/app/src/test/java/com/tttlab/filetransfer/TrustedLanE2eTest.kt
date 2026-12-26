@@ -359,14 +359,17 @@ class TrustedLanE2eTest {
             assertEquals(ConnectionState.Connected, lanB.state.value.connectionState)
             assertFalse(lanB.state.value.isTransferring)
 
-            val deepDir = (1..20).joinToString("/") { "d".repeat(60) }
+            val oversizedName = "d".repeat(256)
             val badManifest = TransferManifest(
                 version = 1,
-                topLevel = listOf("d".repeat(60)),
-                entries = listOf(ManifestEntry(deepDir, "directory", 0L, 0, 0, "2026-01-01T00:00:00Z")),
+                topLevel = listOf("parent"),
+                entries = listOf("parent", "parent/$oversizedName").map {
+                    ManifestEntry(it, "directory", 0L, 0, 0, "2026-01-01T00:00:00Z")
+                },
                 totalBytes = 0L,
                 totalChunks = 0
             )
+            SourcePlanner.validateManifest(badManifest, maxTransferBytes = null)
             val badPlan = TransferPlan(badManifest, emptyList())
             try {
                 lanA.sendFiles(badPlan)

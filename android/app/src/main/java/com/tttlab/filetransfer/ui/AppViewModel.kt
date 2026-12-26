@@ -33,6 +33,7 @@ import com.tttlab.filetransfer.core.transport.lan.TrustedLanTransport
 import com.tttlab.filetransfer.core.transport.server.EnrollmentDisplay
 import com.tttlab.filetransfer.core.transport.server.ServerEnrollmentClient
 import com.tttlab.filetransfer.core.transport.server.ServerTransport
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -49,7 +50,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 
 data class AppUiState(
     val settings: AppSettings = AppSettings(),
@@ -104,7 +104,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     private val activeSendBatches = ConcurrentHashMap<String, List<UiFileItem>>()
     private val lifecycleMutex = Mutex()
     private val backgroundCoordinator = BackgroundDisconnectCoordinator()
-    private val planningSend = AtomicBoolean(false)
+    private var connectJob: Job? = null
+    private var sendJob: Job? = null
+    private var connectionGeneration = 0L
     @Volatile var pendingModeAfterInbox: TransferMode? = null
     @Volatile private var lastHasNetworkPermissions: Boolean = false
     @Volatile private var lastHasLocalNetworkPermission: Boolean = true
@@ -339,14 +341,21 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             _uiState.update { it.copy(notice = "请先选择收件目录") }
             return
         }
-        viewModelScope.launch {
+        cancelModeJobs()
+        connectJob = viewModelScope.launch {
             lifecycleMutex.withLock {
                 startActiveModeLocked(mode, settings)
             }
         }
     }
 
-    private suspend fun startActiveModeLocked(mode: TransferMode, settings: AppSettings = settingsStore.load()) {
+    private fun cancelModeJobs() {
+        connectionGeneration++
+        connectJob?.cancel()
+        sendJob?.cancel()
+    }
+
+    private suspend fun startActiveModeLocked(mode: TransferMode, settings: AppSettings) {
         val prevMode = _uiState.value.activeMode
         if (prevMode != null && prevMode != mode) {
             stopActiveTransportInternal(prevMode)
@@ -379,6 +388,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             addSourceUris(sharedUris)
         }
         runCatching { transport.start() }.onFailure { err ->
+            if (err is CancellationException) throw err
             _uiState.update {
                 it.copy(
                     connectionState = ConnectionState.Error,
@@ -390,13 +400,14 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun leaveMode(targetPage: AppPage = AppPage.Home) {
+        cancelModeJobs()
         viewModelScope.launch {
             lifecycleMutex.withLock {
                 val mode = _uiState.value.activeMode
                 if (mode != null) {
                     stopActiveTransportInternal(mode)
                     detachTransport()
-                    activeSendBatches.clear()
+                    convergeInterruptedBatch()
                 }
                 backgroundCoordinator.disconnectedByBackground = false
                 if (targetPage == AppPage.Settings) {
@@ -422,6 +433,12 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun convergeInterruptedBatch() {
+        val batches = HashMap(activeSendBatches)
+        _uiState.update { it.copy(fileItems = TransferQueueReducer.onBackgroundInterrupted(it.fileItems, batches)) }
+        activeSendBatches.clear()
+    }
+
     fun onBackgrounded() {
         backgroundCoordinator.onBackgrounded()
     }
@@ -432,11 +449,11 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             backgroundCoordinator.disconnectForBackground(
                 hasActiveMode = { _uiState.value.activeMode != null },
                 stopAndConverge = {
+                    cancelModeJobs()
                     lifecycleMutex.withLock {
                         val mode = _uiState.value.activeMode ?: return@withLock
                         stopActiveTransportInternal(mode)
-                        val batchSnapshot = HashMap(activeSendBatches)
-                        activeSendBatches.clear()
+                        convergeInterruptedBatch()
                         _uiState.update { state ->
                             state.copy(
                                 disconnectedByBackground = backgroundCoordinator.disconnectedByBackground,
@@ -446,19 +463,13 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                                 isTransferring = false,
                                 progress = null,
                                 speedBytesPerSec = 0L,
-                                pendingPairConfirmation = null,
-                                fileItems = TransferQueueReducer.onBackgroundInterrupted(state.fileItems, batchSnapshot)
+                                pendingPairConfirmation = null
                             )
                         }
                     }
                 },
                 isModeReady = { isActiveModeReadyForReconnect() },
-                onReconnect = {
-                    lifecycleMutex.withLock {
-                        val mode = _uiState.value.activeMode ?: return@withLock
-                        startActiveModeLocked(mode)
-                    }
-                }
+                onReconnect = { reconnectActiveMode() }
             )
             _uiState.update { it.copy(disconnectedByBackground = backgroundCoordinator.disconnectedByBackground) }
         }
@@ -486,12 +497,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
             backgroundCoordinator.onForegroundResumed(
                 hasActiveMode = { _uiState.value.activeMode != null },
                 isModeReady = { isActiveModeReadyForReconnect() },
-                onReconnect = {
-                    lifecycleMutex.withLock {
-                        val mode = _uiState.value.activeMode ?: return@withLock
-                        startActiveModeLocked(mode)
-                    }
-                }
+                onReconnect = { reconnectActiveMode() }
             )
             _uiState.update { it.copy(disconnectedByBackground = backgroundCoordinator.disconnectedByBackground) }
         }
@@ -554,28 +560,29 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendPendingFiles() {
         val mode = _uiState.value.activeMode ?: return
-        if (!planningSend.compareAndSet(false, true)) return
+        if (sendJob?.isActive == true) return
+        val generation = connectionGeneration
         val lockedItems = _uiState.value.fileItems.filter { it.isPendingSource && it.sourceUriString != null }
         val lockedIds = lockedItems.map { it.id }.toSet()
         val lockedUris = lockedItems.mapNotNull { it.sourceUriString }.map(Uri::parse)
         if (lockedUris.isEmpty()) {
-            planningSend.set(false)
             _uiState.update { it.copy(notice = "请先添加文件或文件夹") }
             return
         }
         val transport = transportFor(mode)
-        viewModelScope.launch {
+        sendJob = viewModelScope.launch {
             try {
                 val maxBytes = SourcePlanner.maxTransferBytesFor(mode)
                 val plan = withContext(Dispatchers.IO) {
                     SourcePlanner.buildFilesFromUris(appContext, lockedUris, maxBytes, sourceItemIds = lockedIds)
                 }
+                if (generation != connectionGeneration || _uiState.value.activeMode != mode) return@launch
                 resetSpeedMeter()
                 transport.sendFiles(plan)
+            } catch (err: CancellationException) {
+                throw err
             } catch (err: Exception) {
-                _uiState.update { it.copy(notice = err.message ?: "发送失败") }
-            } finally {
-                planningSend.set(false)
+                if (generation == connectionGeneration) _uiState.update { it.copy(notice = err.message ?: "发送失败") }
             }
         }
     }
@@ -605,6 +612,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun cancelTransfer() {
+        sendJob?.cancel()
         val mode = _uiState.value.activeMode ?: return
         viewModelScope.launch {
             transportFor(mode).cancelCurrentTransfer()
@@ -673,9 +681,9 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         }
                     }
                     is TransportEvent.TransferCompleted -> {
+                        val savedBatch = activeSendBatches.remove(event.event.transferId).orEmpty()
                         _uiState.update { state ->
                             val updatedList = if (event.event.direction == TransferDirection.Send) {
-                                val savedBatch = activeSendBatches.remove(event.event.transferId).orEmpty()
                                 TransferQueueReducer.onSendCompleted(
                                     state.fileItems,
                                     event.event.transferId,

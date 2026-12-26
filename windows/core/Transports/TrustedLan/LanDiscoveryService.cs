@@ -26,6 +26,7 @@ internal sealed class LanDiscoveryService(TrustedLanOptions options) : IAsyncDis
         _servicePort = servicePort;
 
         var socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        _socket = socket;
         if (options.UseLoopbackDiscovery)
         {
             socket.Bind(new IPEndPoint(IPAddress.Loopback, options.DiscoveryPort));
@@ -40,7 +41,6 @@ internal sealed class LanDiscoveryService(TrustedLanOptions options) : IAsyncDis
             socket.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.MulticastTimeToLive, 1);
         }
 
-        _socket = socket;
         _receiveTask = ReceiveLoopAsync(socket, _lifetime.Token);
         _announceTask = AnnounceLoopAsync(socket, _lifetime.Token);
         return Task.CompletedTask;

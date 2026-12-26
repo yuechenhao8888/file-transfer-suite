@@ -8,13 +8,20 @@ namespace FT.Windows;
 
 public partial class MainWindow : Window
 {
+    private const string AppName = "文件传输";
+    private const string AppSummary = "支持服务器、局域网与直连的跨设备文件及文字传输工具。";
+    private const string AccentHex = "#1D63ED";
+    private static readonly Version AppVersion = typeof(MainWindow).Assembly.GetName().Version ?? new Version(2, 0);
+
     private readonly MainViewModel _viewModel = new();
     private bool _allowClose;
     private bool _isClosing;
+    private bool _isAboutOpen;
 
     public MainWindow()
     {
         InitializeComponent();
+        Title = $"{AppName} {AboutDialog.FormatVersion(AppVersion)}";
         DataContext = _viewModel;
     }
 
@@ -35,6 +42,20 @@ public partial class MainWindow : Window
         {
             _allowClose = true;
             _ = Dispatcher.BeginInvoke(Close);
+        }
+    }
+
+    private void ShowAbout_Click(object sender, RoutedEventArgs e)
+    {
+        if (_isAboutOpen) return;
+        _isAboutOpen = true;
+        try
+        {
+            AboutDialog.Show(this, AppName, AppVersion, AppSummary, licensesText: null, accentHex: AccentHex);
+        }
+        finally
+        {
+            _isAboutOpen = false;
         }
     }
 

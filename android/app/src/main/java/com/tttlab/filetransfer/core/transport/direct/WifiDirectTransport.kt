@@ -56,6 +56,7 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.ByteBuffer
@@ -180,8 +181,9 @@ class WifiDirectTransport internal constructor(
             return
         }
         pending.localConfirmed = true
-        scope.launch { sendPairConfirmation(pending) }
-        completePendingPair()
+        scope.launch {
+            if (sendPairConfirmation(pending) && pendingPair === pending) completePendingPair()
+        }
     }
 
     override suspend fun sendText(text: String) {
@@ -205,9 +207,12 @@ class WifiDirectTransport internal constructor(
 
     override suspend fun sendFiles(plan: TransferPlan) {
         withContext(Dispatchers.IO) {
-            val pair = currentPair ?: throw TransportException("尚未连接对端设备。")
-            if (outgoing || incoming != null) throw TransportException("当前已有传输任务正在进行。")
-            outgoing = true
+            val pair = stateMutex.withLock {
+                val session = currentPair ?: throw TransportException("尚未连接对端设备。")
+                if (outgoing || incoming != null) throw TransportException("当前已有传输任务正在进行。")
+                outgoing = true
+                session
+            }
             val transferId = UUID.randomUUID().toString().replace("-", "")
             val items = plan.manifest.entries
                 .filter { it.type == "file" }
@@ -298,13 +303,12 @@ class WifiDirectTransport internal constructor(
 
     override suspend fun cancelCurrentTransfer() {
         runCatching { outgoingSocket?.close() }
-        runCatching { incomingSocket?.close() }
-        outgoingSocket = null
-        incomingSocket = null
-        outgoing = false
-        val ctx = incoming
-        incoming = null
-        if (ctx != null) {
+        val ctx = stateMutex.withLock {
+            runCatching { incomingSocket?.close() }
+            incomingSocket = null
+            incoming.also { incoming = null }
+        }
+        if (ctx != null && ctx.finished.compareAndSet(false, true)) {
             ctx.mutex.withLock {
                 ctx.sink.abort()
                 ctx.sink.close()
@@ -406,41 +410,36 @@ class WifiDirectTransport internal constructor(
             linkId = "",
             authenticationTag = DirectPairAuthentication.tag("hello", settings.directDeviceId, settings.deviceName, myToken, link.peerToken)
         )
-        val socket = ensureWifi().openSocket(link.network, link.hostAddress, DirectProtocol.PORT, CONTROL_SOCKET_TIMEOUT_MS)
-        trackSocket(socket, CONTROL_SOCKET_TIMEOUT_MS).use { conn ->
-            try {
-                val output = DataOutputStream(conn.getOutputStream())
-                val input = DataInputStream(conn.getInputStream())
-                DirectProtocol.writeJson(output, DirectFrameType.PairHello, hello)
-                val frame = DirectProtocol.readFrame(input)
-                if (frame.type != DirectFrameType.PairWelcome) throw TransportException("建网端未返回配对结果。")
-                val welcome = DirectProtocol.decode(frame.payload, DirectPairWelcome::class.java)
-                if (!welcome.accepted ||
-                    welcome.deviceId == null ||
-                    welcome.deviceName == null ||
-                    welcome.deviceToken != link.peerToken ||
-                    welcome.linkId == null ||
-                    welcome.authenticationTag == null
-                ) {
-                    throw TransportException("建网端拒绝了配对。")
-                }
-                if (DirectPairAuthentication.deviceToken(welcome.deviceId) != welcome.deviceToken ||
-                    !DirectPairAuthentication.verify(
-                        welcome.authenticationTag,
-                        "welcome",
-                        welcome.deviceId,
-                        welcome.deviceName,
-                        welcome.deviceToken,
-                        myToken,
-                        welcome.linkId
-                    )
-                ) {
-                    throw TransportException("建网端身份验证失败。")
-                }
-                beginPendingPair(createSession(welcome.deviceId, welcome.deviceName, welcome.deviceToken, link.hostAddress, welcome.linkId, link.network))
-            } finally {
-                activeSockets.remove(conn)
+        withTrackedSocket(link.network, link.hostAddress, DirectProtocol.PORT, CONTROL_SOCKET_TIMEOUT_MS) { conn ->
+            val output = DataOutputStream(conn.getOutputStream())
+            val input = DataInputStream(conn.getInputStream())
+            DirectProtocol.writeJson(output, DirectFrameType.PairHello, hello)
+            val frame = DirectProtocol.readFrame(input)
+            if (frame.type != DirectFrameType.PairWelcome) throw TransportException("建网端未返回配对结果。")
+            val welcome = DirectProtocol.decode(frame.payload, DirectPairWelcome::class.java)
+            if (!welcome.accepted ||
+                welcome.deviceId == null ||
+                welcome.deviceName == null ||
+                welcome.deviceToken != link.peerToken ||
+                welcome.linkId == null ||
+                welcome.authenticationTag == null
+            ) {
+                throw TransportException("建网端拒绝了配对。")
             }
+            if (DirectPairAuthentication.deviceToken(welcome.deviceId) != welcome.deviceToken ||
+                !DirectPairAuthentication.verify(
+                    welcome.authenticationTag,
+                    "welcome",
+                    welcome.deviceId,
+                    welcome.deviceName,
+                    welcome.deviceToken,
+                    myToken,
+                    welcome.linkId
+                )
+            ) {
+                throw TransportException("建网端身份验证失败。")
+            }
+            beginPendingPair(createSession(welcome.deviceId, welcome.deviceName, welcome.deviceToken, link.hostAddress, welcome.linkId, link.network))
         }
         val ready = pairReady ?: return
         withTimeout(pairConfirmTimeoutMs) { ready.await() }
@@ -524,7 +523,7 @@ class WifiDirectTransport internal constructor(
         } catch (_: Exception) {
         } finally {
             activeSockets.remove(socket)
-            if (transfer != null && !transferFinished) {
+            if (transfer != null && !transferFinished && transfer.finished.compareAndSet(false, true)) {
                 transfer.mutex.withLock {
                     transfer.sink.abort()
                     transfer.sink.close()
@@ -615,12 +614,12 @@ class WifiDirectTransport internal constructor(
         }
     }
 
-    private suspend fun sendPairConfirmation(pending: PendingPair) {
+    private suspend fun sendPairConfirmation(pending: PendingPair): Boolean {
         val settings = settingsRepository.load()
         val tag = DirectPairAuthentication.tag("confirm-pair", settings.directDeviceId, pending.session.linkId)
         val payload = DirectPairConfirmation(settings.directDeviceId, pending.session.linkId, tag)
         repeat(30) {
-            if (pendingPair !== pending || currentPair != null) return
+            if (pendingPair !== pending || currentPair != null) return false
             try {
                 withTrackedSocket(pending.session, CONTROL_SOCKET_TIMEOUT_MS) { socket ->
                     val output = DataOutputStream(socket.getOutputStream())
@@ -632,13 +631,14 @@ class WifiDirectTransport internal constructor(
                             pending.remoteConfirmed = true
                             completePendingPair()
                         }
-                        return@withTrackedSocket
+                        return true
                     }
                 }
             } catch (_: Exception) {
             }
             delay(500)
         }
+        return false
     }
 
     private fun completePendingPair() {
@@ -684,11 +684,11 @@ class WifiDirectTransport internal constructor(
     }
 
     private suspend fun beginIncoming(offer: DirectTransferOffer, socket: Socket): ReceiveContext? {
-        if (!validTransfer(offer.pairId, offer.linkId, offer.transferId, offer.authenticationTag, "offer") || outgoing) {
+        if (!validTransfer(offer.pairId, offer.linkId, offer.transferId, offer.authenticationTag, "offer")) {
             return null
         }
         return stateMutex.withLock {
-            if (incoming != null) return@withLock null
+            if (incoming != null || outgoing) return@withLock null
             var sink: StagingSink? = null
             try {
                 SourcePlanner.validateManifest(offer.manifest, maxTransferBytes = null)
@@ -763,6 +763,7 @@ class WifiDirectTransport internal constructor(
         ) {
             return false
         }
+        if (!ctx.finished.compareAndSet(false, true)) return false
         var ok = false
         var message = "文件校验失败"
         var finalized: List<FinalizedItem> = emptyList()
@@ -846,7 +847,7 @@ class WifiDirectTransport internal constructor(
 
     private fun sendDisconnect() {
         val pair = currentPair ?: return
-        withTrackedSocket(pair, 1_000) { socket ->
+        withTrackedSocket(pair.network, pair.peerAddress, pair.peerPort, 1_000, allowStopping = true) { socket ->
             DirectProtocol.writeJson(DataOutputStream(socket.getOutputStream()), DirectFrameType.Disconnect, control(pair))
         }
     }
@@ -904,11 +905,22 @@ class WifiDirectTransport internal constructor(
         return socket
     }
 
-    private inline fun <T> withTrackedSocket(pair: DirectPairSession, timeoutMs: Int, block: (Socket) -> T): T {
-        val socket = ensureWifi().openSocket(pair.network, pair.peerAddress, pair.peerPort, timeoutMs)
-        trackSocket(socket, timeoutMs)
+    private inline fun <T> withTrackedSocket(pair: DirectPairSession, timeoutMs: Int, block: (Socket) -> T): T =
+        withTrackedSocket(pair.network, pair.peerAddress, pair.peerPort, timeoutMs, block = block)
+
+    private inline fun <T> withTrackedSocket(
+        network: Network?, address: InetAddress, port: Int, timeoutMs: Int,
+        allowStopping: Boolean = false, block: (Socket) -> T
+    ): T {
+        val socket = ensureWifi().createSocket(network)
         return try {
-            socket.use(block)
+            socket.use {
+                DirectProtocol.configure(it)
+                trackSocket(it, timeoutMs)
+                if (!allowStopping && !active.get()) throw CancellationException("已停止")
+                it.connect(InetSocketAddress(address, port), timeoutMs)
+                block(it)
+            }
         } finally {
             activeSockets.remove(socket)
         }
@@ -991,6 +1003,7 @@ class WifiDirectTransport internal constructor(
         val sink: StagingSink,
         val items: List<TransferItemInfo>
     ) {
+        val finished = AtomicBoolean(false)
         val completed = BooleanArray(manifest.totalChunks)
         val checksums = manifest.entries.filter { it.type == "file" }.associate { it.path to Crc32() }.toMutableMap()
         val verifiedFiles = HashSet<String>()

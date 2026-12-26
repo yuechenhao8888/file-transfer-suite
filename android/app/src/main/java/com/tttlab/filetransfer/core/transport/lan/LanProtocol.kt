@@ -86,8 +86,7 @@ object LanProtocol {
     const val MAX_FRAME_LENGTH = 13 * 1024 * 1024
     private val gson = GsonBuilder().disableHtmlEscaping().create()
 
-    fun connect(host: String, port: Int, timeoutMs: Int = 10_000): Socket {
-        val socket = Socket()
+    fun connect(host: String, port: Int, timeoutMs: Int = 10_000, socket: Socket = Socket()): Socket {
         try {
             configure(socket)
             socket.connect(InetSocketAddress(host, port), timeoutMs)

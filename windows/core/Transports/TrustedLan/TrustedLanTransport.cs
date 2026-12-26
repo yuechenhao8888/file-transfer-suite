@@ -19,6 +19,9 @@ public sealed class TrustedLanTransport(
 {
     private readonly TrustedLanOptions _options = options ?? new TrustedLanOptions();
     private readonly SemaphoreSlim _stateGate = new(1, 1);
+    private readonly SemaphoreSlim _networkGate = new(1, 1);
+    private readonly object _changeLock = new();
+    private CancellationTokenSource? _pendingChange;
     private readonly ConcurrentDictionary<TcpClient, byte> _clients = new();
     private readonly ConcurrentDictionary<string, TcpClient> _activeTransferSockets = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, DateTimeOffset> _ignoredDiscoveryIds = new(StringComparer.OrdinalIgnoreCase);
@@ -77,19 +80,34 @@ public sealed class TrustedLanTransport(
         _localDeviceId = CryptoCodec.DeviceId(_localPublicKey);
 
         await Task.Run(() => StagingSink.CleanupStale(settings.InboxPath), cancellationToken);
-        wifiProvider.Changed += OnNetworkChanged;
-        await EvaluateNetworkAsync(cancellationToken);
+        await _networkGate.WaitAsync(cancellationToken);
+        try
+        {
+            if (!_started || _disposed) return;
+            wifiProvider.Changed += OnNetworkChanged;
+            await EvaluateNetworkAsync(cancellationToken);
+        }
+        finally { _networkGate.Release(); }
     }
 
     public async Task StopAsync()
     {
         if (!_started) return;
-        _started = false;
-        wifiProvider.Changed -= OnNetworkChanged;
-        CancelPendingConfirmations();
-        await CancelCurrentTransferAsync();
-        await StopNetworkAsync();
-        SetState(ConnectionState.Disconnected, "已停止局域网传输");
+        lock (_changeLock)
+        {
+            _started = false;
+            _pendingChange?.Cancel();
+        }
+        await _networkGate.WaitAsync();
+        try
+        {
+            wifiProvider.Changed -= OnNetworkChanged;
+            CancelPendingConfirmations();
+            await CancelCurrentTransferAsync();
+            await StopNetworkAsync();
+            SetState(ConnectionState.Disconnected, "已停止局域网传输");
+        }
+        finally { _networkGate.Release(); }
     }
 
     public Task RespondToPairConfirmationAsync(string requestId, bool accepted)
@@ -117,7 +135,7 @@ public sealed class TrustedLanTransport(
         if (_outgoingCts is not null || _incoming is not null)
             throw new TransportException("当前已有传输任务正在进行。");
 
-        var plan = FilePlanner.BuildFiles(selectedPaths);
+        var plan = FilePlanner.BuildFiles(selectedPaths, Mode);
         var transferId = Guid.NewGuid().ToString("N");
         var items = plan.Manifest.Entries
             .Where(item => item.Type == "file")
@@ -220,6 +238,7 @@ public sealed class TrustedLanTransport(
         var current = wifiProvider.GetCurrent();
         if (current is not null && _activeWifi?.Key == current.Key && _listener is not null) return;
         await StopNetworkAsync();
+        cancellationToken.ThrowIfCancellationRequested();
         if (current is null)
         {
             SetState(ConnectionState.Error, "当前未连接 Wi-Fi");
@@ -236,22 +255,34 @@ public sealed class TrustedLanTransport(
 
     private async Task StartNetworkAsync(WifiSnapshot? wifi, CancellationToken cancellationToken)
     {
-        var networkCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token, cancellationToken);
-        if (!_options.SkipFirewallCheck && !await FirewallAccessService.EnsureAsync(networkCts.Token))
+        if (!_options.SkipFirewallCheck && !await FirewallAccessService.EnsureAsync(cancellationToken))
         {
-            networkCts.Dispose();
             SetState(ConnectionState.Error, "Windows 防火墙未允许本软件访问专用网络");
             return;
         }
 
+        cancellationToken.ThrowIfCancellationRequested();
         var listener = new TcpListener(_options.BindAddress, 0);
-        listener.Start();
-        var listenPort = checked((ushort)((IPEndPoint)listener.LocalEndpoint).Port);
         var discoveryId = Convert.ToHexString(RandomNumberGenerator.GetBytes(8)).ToLowerInvariant();
         var discovery = new LanDiscoveryService(_options);
         discovery.PeerFound += OnPeerFound;
-        await discovery.StartAsync(discoveryId, _localDeviceId!, _settings!.DeviceName, listenPort);
+        ushort listenPort;
+        try
+        {
+            listener.Start();
+            listenPort = checked((ushort)((IPEndPoint)listener.LocalEndpoint).Port);
+            await discovery.StartAsync(discoveryId, _localDeviceId!, _settings!.DeviceName, listenPort);
+            cancellationToken.ThrowIfCancellationRequested();
+        }
+        catch
+        {
+            listener.Stop();
+            discovery.PeerFound -= OnPeerFound;
+            await discovery.DisposeAsync();
+            throw;
+        }
 
+        var networkCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _activeWifi = wifi;
         _networkCts = networkCts;
         _listener = listener;
@@ -706,18 +737,20 @@ public sealed class TrustedLanTransport(
     private async Task<bool> HandleOfferAsync(LanTransferOffer offer, string remoteIp, CancellationToken cancellationToken)
     {
         await _stateGate.WaitAsync(cancellationToken);
+        StagingSink? sink = null;
         try
         {
             if (!MatchesPair(offer.PairId, offer.SessionToken, remoteIp) || _incoming is not null || _outgoingCts is not null)
                 return false;
-            FilePlanner.ValidateManifest(offer.Manifest);
-            var sink = new StagingSink(_settings!.InboxPath, offer.TransferId);
+            FilePlanner.ValidateManifest(offer.Manifest, Mode);
+            sink = new StagingSink(_settings!.InboxPath, offer.TransferId);
             sink.PreallocateFiles(offer.Manifest.Entries);
             var items = offer.Manifest.Entries
                 .Where(item => item.Type == "file")
                 .Select(item => new TransferItemInfo(Path.GetFileName(item.Path), item.Path, item.Type, item.Size))
                 .ToArray();
             _incoming = new ReceiveContext(offer.TransferId, offer.Manifest, sink, items);
+            sink = null;
             SetState(ConnectionState.Transferring, "正在接收文件…");
             TransferStarted?.Invoke(TransferDirection.Receive, offer.TransferId, items);
             ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, "正在接收…", 0, offer.Manifest.TotalBytes, 0, offer.Manifest.TotalChunks));
@@ -725,6 +758,7 @@ public sealed class TrustedLanTransport(
         }
         catch
         {
+            sink?.Dispose();
             return false;
         }
         finally
@@ -808,6 +842,11 @@ public sealed class TrustedLanTransport(
                 context.Sink.Abort();
             }
             return ok;
+        }
+        catch (Exception exception)
+        {
+            message = exception.Message;
+            return false;
         }
         finally
         {
@@ -925,12 +964,33 @@ public sealed class TrustedLanTransport(
 
     private async void OnNetworkChanged()
     {
+        CancellationTokenSource change;
+        lock (_changeLock)
+        {
+            if (!_started || _disposed) return;
+            _pendingChange?.Cancel();
+            _pendingChange = change = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        }
         try
         {
-            await Task.Delay(500, _lifetime.Token);
-            await EvaluateNetworkAsync(_lifetime.Token);
+            await Task.Delay(500, change.Token);
+            await _networkGate.WaitAsync(change.Token);
+            try { await EvaluateNetworkAsync(change.Token); }
+            finally { _networkGate.Release(); }
         }
-        catch { }
+        catch (OperationCanceledException) when (change.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            if (!change.IsCancellationRequested) SetState(ConnectionState.Error, exception.Message);
+        }
+        finally
+        {
+            lock (_changeLock)
+            {
+                if (_pendingChange == change) _pendingChange = null;
+                change.Dispose();
+            }
+        }
     }
 
     private static string ComputePairId(string first, string second) =>
@@ -956,6 +1016,7 @@ public sealed class TrustedLanTransport(
         _disposed = true;
         _lifetime.Cancel();
         await StopAsync();
+        _networkGate.Dispose();
         _stateGate.Dispose();
         _lifetime.Dispose();
     }

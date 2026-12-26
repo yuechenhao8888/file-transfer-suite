@@ -232,6 +232,13 @@ class OkHttpServerApi private constructor(
         closing = false
         val opened = AtomicBoolean(false)
         val openSignal = CompletableFuture<Unit>()
+        val lost = AtomicBoolean(false)
+        fun notifyLost() {
+            if (closing || !lost.compareAndSet(false, true)) return
+            accessToken = null
+            heartbeatFuture?.cancel(false)
+            onConnectionLost?.invoke()
+        }
         val req = authorized("api/v1/events").build()
         val ws = client.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
@@ -249,10 +256,12 @@ class OkHttpServerApi private constructor(
                     openSignal.completeExceptionally(TransportException("无法建立服务器事件连接。", t))
                     return
                 }
-                if (!closing) {
-                    accessToken = null
-                    onConnectionLost?.invoke()
-                }
+                notifyLost()
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+                notifyLost()
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
@@ -260,10 +269,7 @@ class OkHttpServerApi private constructor(
                     openSignal.completeExceptionally(TransportException("服务器事件连接在建立前已关闭。"))
                     return
                 }
-                if (!closing) {
-                    accessToken = null
-                    onConnectionLost?.invoke()
-                }
+                notifyLost()
             }
         })
         socket = ws
@@ -284,7 +290,8 @@ class OkHttpServerApi private constructor(
         }
         heartbeatFuture?.cancel(true)
         heartbeatFuture = heartbeatExecutor.scheduleAtFixedRate({
-            runCatching { socket?.send("{\"type\":\"heartbeat\"}") }
+            val sent = runCatching { socket?.send("{\"type\":\"heartbeat\"}") == true }.getOrDefault(false)
+            if (!closing && !sent) notifyLost()
         }, 5, 5, TimeUnit.SECONDS)
     }
 

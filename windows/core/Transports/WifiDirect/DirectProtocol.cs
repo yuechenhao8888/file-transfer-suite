@@ -35,7 +35,7 @@ internal sealed record DirectProtocolReply(bool Accepted, string? Error = null, 
 internal static class DirectProtocol
 {
     public const ushort Port = 45873;
-    public const int MaxFrameLength = 9 * 1024 * 1024;
+    public const int MaxFrameLength = 13 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     public static async Task<TcpClient> ConnectAsync(IPAddress address, ushort port, CancellationToken cancellationToken)

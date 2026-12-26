@@ -5,20 +5,37 @@ namespace FT.Windows.Core.Storage;
 // Manages isolated .part staging writes and atomic finalization into the user inbox with auto-renaming.
 public sealed class StagingSink : IDisposable
 {
+    private const string MarkerName = ".ft-owner.lock";
+    private static ReadOnlySpan<byte> Marker => "FT.Windows.Staging.v1"u8;
     private readonly string _inboxPath;
+    private readonly string _directory;
     private readonly string _stagingRoot;
+    private readonly FileStream _owner;
     private readonly Dictionary<string, FileStream> _openStreams = new(StringComparer.OrdinalIgnoreCase);
-    private bool _finalized;
     private bool _disposed;
 
     public StagingSink(string inboxPath, string transferId)
     {
         if (string.IsNullOrWhiteSpace(inboxPath)) throw new InvalidOperationException("请先设置收件目录。");
+        if (string.IsNullOrEmpty(transferId) || !transferId.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+            throw new InvalidDataException("传输编号无效。");
         _inboxPath = Path.GetFullPath(inboxPath);
-        Directory.CreateDirectory(_inboxPath);
-        _stagingRoot = Path.Combine(_inboxPath, $".ft-staging-{transferId}.part");
-        if (Directory.Exists(_stagingRoot)) Directory.Delete(_stagingRoot, true);
-        Directory.CreateDirectory(_stagingRoot);
+        _directory = Path.Combine(_inboxPath, $".ft-staging-{transferId}-{Guid.NewGuid():N}.part");
+        _stagingRoot = Path.Combine(_directory, "data");
+        Directory.CreateDirectory(_directory);
+        try
+        {
+            _owner = new FileStream(Path.Combine(_directory, MarkerName), FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            _owner.Write(Marker);
+            _owner.Flush();
+            Directory.CreateDirectory(_stagingRoot);
+        }
+        catch
+        {
+            _owner?.Dispose();
+            TryDeleteDirectory(_directory);
+            throw;
+        }
     }
 
     public string StagingRoot => _stagingRoot;
@@ -93,20 +110,42 @@ public sealed class StagingSink : IDisposable
     {
         CloseAllStreams();
         var results = new List<FinalizedItem>(topLevel.Count);
-        foreach (var name in topLevel)
+        try
         {
-            var source = FilePlanner.SafeDestination(_stagingRoot, name);
-            var isDirectory = Directory.Exists(source);
-            if (!isDirectory && !File.Exists(source))
-                throw new InvalidDataException($"接收内容不完整：{name}");
-            var destination = AvailableDestination(_inboxPath, name, isDirectory);
-            if (isDirectory) Directory.Move(source, destination);
-            else File.Move(source, destination);
-            results.Add(new FinalizedItem(name, destination, isDirectory));
+            foreach (var name in topLevel)
+            {
+                var source = FilePlanner.SafeDestination(_stagingRoot, name);
+                var isDirectory = Directory.Exists(source);
+                if (!isDirectory && !File.Exists(source))
+                    throw new InvalidDataException($"接收内容不完整：{name}");
+                var destination = AvailableDestination(_inboxPath, name, isDirectory);
+                if (isDirectory) Directory.Move(source, destination);
+                else File.Move(source, destination);
+                results.Add(new FinalizedItem(name, destination, isDirectory));
+            }
+            return results;
         }
-        _finalized = true;
-        TryDeleteDirectory(_stagingRoot);
-        return results;
+        catch (Exception failure)
+        {
+            var remaining = new List<string>();
+            for (var index = results.Count - 1; index >= 0; index--)
+            {
+                var item = results[index];
+                var original = FilePlanner.SafeDestination(_stagingRoot, item.OriginalTopLevel);
+                try
+                {
+                    if (item.IsDirectory) Directory.Move(item.ActualPath, original);
+                    else File.Move(item.ActualPath, original);
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    remaining.Add(item.ActualPath);
+                }
+            }
+            if (remaining.Count > 0)
+                throw new IOException($"{failure.Message} 以下项目回滚失败，请检查：{string.Join("、", remaining)}", failure);
+            throw;
+        }
     }
 
     public static string ResolveActualPath(string relativePath, IReadOnlyList<FinalizedItem> finalized)
@@ -136,30 +175,53 @@ public sealed class StagingSink : IDisposable
     public static void CleanupStale(string inboxPath)
     {
         if (string.IsNullOrWhiteSpace(inboxPath) || !Directory.Exists(inboxPath)) return;
-        string[] patterns = [".ft-staging-*.part", ".file-transfer-*.part", ".trusted-lan-*.part", ".wifi-direct-*.part"];
-        foreach (var pattern in patterns)
+        try
         {
-            try
+            foreach (var directory in Directory.EnumerateDirectories(inboxPath, ".ft-staging-*.part"))
             {
-                foreach (var directory in Directory.EnumerateDirectories(inboxPath, pattern, SearchOption.TopDirectoryOnly))
-                    TryDeleteDirectory(directory);
+                try
+                {
+                    var path = Path.Combine(directory, MarkerName);
+                    if (File.GetAttributes(directory).HasFlag(FileAttributes.ReparsePoint) ||
+                        !File.Exists(path) || File.GetAttributes(path).HasFlag(FileAttributes.ReparsePoint)) continue;
+                    using var owner = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+                    if (owner.Length != Marker.Length) continue;
+                    var signature = new byte[Marker.Length];
+                    owner.ReadExactly(signature);
+                    if (!signature.AsSpan().SequenceEqual(Marker)) continue;
+                    RemoveStaging(directory, owner);
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
             }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
         }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
-    public void Abort()
-    {
-        CloseAllStreams();
-        if (!_finalized) TryDeleteDirectory(_stagingRoot);
-    }
+    public void Abort() => Dispose();
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        Abort();
+        CloseAllStreams();
+        RemoveStaging(_directory, _owner);
+    }
+
+    private static void RemoveStaging(string directory, FileStream owner)
+    {
+        var data = Path.Combine(directory, "data");
+        try { TryDeleteDirectory(data); }
+        finally { owner.Dispose(); }
+        if (Directory.Exists(data)) return;
+        try
+        {
+            File.Delete(Path.Combine(directory, MarkerName));
+            Directory.Delete(directory);
+        }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 
     private static void TryDeleteDirectory(string path)

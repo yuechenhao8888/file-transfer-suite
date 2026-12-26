@@ -19,19 +19,17 @@ import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.tttlab.filetransfer.core.transport.TransportException
 import com.tttlab.filetransfer.core.transport.direct.DirectPairAuthentication
-import com.tttlab.filetransfer.core.transport.direct.DirectProtocol
 import com.tttlab.filetransfer.core.transport.direct.DirectWifiProfile
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.net.InetAddress
-import java.net.InetSocketAddress
 import java.net.Socket
 import kotlin.coroutines.resume
 
 data class DirectNetworkLink(
-    val network: Network,
+    val network: Network?,
     val hostAddress: InetAddress,
     val peerToken: String
 )
@@ -40,7 +38,7 @@ interface WifiDirectPlatform {
     fun ensureReady()
     suspend fun tryJoin(localToken: String): DirectNetworkLink?
     suspend fun createGroup(profile: DirectWifiProfile)
-    fun openSocket(network: Network?, address: InetAddress, port: Int, connectTimeoutMs: Int = 10_000): Socket
+    fun createSocket(network: Network?): Socket
     suspend fun release()
     suspend fun close()
 }
@@ -55,8 +53,7 @@ class AndroidWifiDirectManager(context: Context) : WifiDirectPlatform {
     @Volatile private var channelGeneration = 0
     @Volatile private var channelLost = false
     private var channel: WifiP2pManager.Channel? = null
-    private var networkCallback: ConnectivityManager.NetworkCallback? = null
-    private var requestedNetwork: Network? = null
+    @Volatile private var networkCallback: ConnectivityManager.NetworkCallback? = null
 
     override fun ensureReady() {
         activeChannel()
@@ -74,38 +71,35 @@ class AndroidWifiDirectManager(context: Context) : WifiDirectPlatform {
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .setNetworkSpecifier(specifier)
             .build()
-        return suspendCancellableCoroutine { continuation ->
-            val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    requestedNetwork = network
-                    complete(network)
-                }
+        return withTimeoutOrNull(30_000L) {
+            suspendCancellableCoroutine<DirectNetworkLink?> { continuation ->
+                val callback = object : ConnectivityManager.NetworkCallback() {
+                    override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                        if (!continuation.isActive) return
+                        val gateway = linkProperties.routes.firstOrNull { it.isDefaultRoute }?.gateway ?: return
+                        continuation.resume(DirectNetworkLink(network, gateway, target.token))
+                    }
 
-                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-                    complete(network)
-                }
+                    override fun onUnavailable() {
+                        if (continuation.isActive) continuation.resume(null)
+                        unregister(this)
+                    }
 
-                private fun complete(network: Network) {
-                    if (!continuation.isActive) return
-                    val gateway = connectivity.getLinkProperties(network)?.routes?.firstOrNull { it.isDefaultRoute }?.gateway
-                    if (gateway != null) continuation.resume(DirectNetworkLink(network, gateway, target.token))
+                    override fun onLost(network: Network) {
+                        if (continuation.isActive) continuation.resume(null)
+                        unregister(this)
+                    }
                 }
-
-                override fun onUnavailable() {
-                    if (continuation.isActive) continuation.resume(null)
-                }
-
-                override fun onLost(network: Network) {
-                    if (requestedNetwork == network) requestedNetwork = null
-                }
-            }
-            networkCallback = callback
-            connectivity.requestNetwork(request, callback, 30_000)
-            continuation.invokeOnCancellation {
-                runCatching { connectivity.unregisterNetworkCallback(callback) }
-                if (networkCallback === callback) networkCallback = null
+                networkCallback = callback
+                connectivity.requestNetwork(request, callback, 30_000)
+                continuation.invokeOnCancellation { unregister(callback) }
             }
         }
+    }
+
+    private fun unregister(callback: ConnectivityManager.NetworkCallback) {
+        runCatching { connectivity.unregisterNetworkCallback(callback) }
+        if (networkCallback === callback) networkCallback = null
     }
 
     @SuppressLint("MissingPermission")
@@ -142,22 +136,10 @@ class AndroidWifiDirectManager(context: Context) : WifiDirectPlatform {
         throw TransportException("无法创建 Wi-Fi Direct 网络：${failureName(lastReason)}")
     }
 
-    override fun openSocket(network: Network?, address: InetAddress, port: Int, connectTimeoutMs: Int): Socket {
-        val socket = network?.socketFactory?.createSocket() ?: Socket()
-        return try {
-            DirectProtocol.configure(socket)
-            socket.connect(InetSocketAddress(address, port), connectTimeoutMs)
-            socket
-        } catch (exception: Exception) {
-            runCatching { socket.close() }
-            throw exception
-        }
-    }
+    override fun createSocket(network: Network?): Socket = network?.socketFactory?.createSocket() ?: Socket()
 
     override suspend fun release() {
-        networkCallback?.let { runCatching { connectivity.unregisterNetworkCallback(it) } }
-        networkCallback = null
-        requestedNetwork = null
+        networkCallback?.let(::unregister)
         if (channel != null && p2p != null) {
             clearGroup()
         }

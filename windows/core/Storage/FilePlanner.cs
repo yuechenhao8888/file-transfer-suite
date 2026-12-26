@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using FT.Windows.Core.Transports;
 
 namespace FT.Windows.Core.Storage;
 
@@ -36,7 +37,7 @@ public static class FilePlanner
     public static readonly UTF8Encoding StrictUtf8 = new(false, true);
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
-    public static TransferPlan BuildFiles(IEnumerable<string> selectedPaths)
+    public static TransferPlan BuildFiles(IEnumerable<string> selectedPaths, TransferMode mode = TransferMode.Server)
     {
         var selected = selectedPaths.Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         if (selected.Length == 0) throw new InvalidOperationException("请先选择文件或文件夹。");
@@ -85,7 +86,7 @@ public static class FilePlanner
                 continue;
             }
             checked { totalBytes += value.Size; }
-            if (totalBytes > MaxTransferBytes) throw new InvalidOperationException("单次传输任务不能超过 20 GiB。");
+            if (mode == TransferMode.Server && totalBytes > MaxTransferBytes) throw new InvalidOperationException("单次传输任务不能超过 20 GiB。");
             var count = value.Size == 0 ? 0 : checked((int)((value.Size + ChunkSize - 1) / ChunkSize));
             var entry = new ManifestEntry(item.Key, "file", value.Size, chunkIndex, count, value.Modified);
             var plannedFile = new PlannedFile(entry, value.Source!);
@@ -130,7 +131,7 @@ public static class FilePlanner
         }
     }
 
-    public static void ValidateManifest(TransferManifest manifest)
+    public static void ValidateManifest(TransferManifest manifest, TransferMode mode = TransferMode.Server)
     {
         if (manifest.Version == 2)
         {
@@ -179,7 +180,7 @@ public static class FilePlanner
 
         if (bytes != manifest.TotalBytes ||
             chunks != manifest.TotalChunks ||
-            manifest.TotalBytes > MaxTransferBytes ||
+            (mode == TransferMode.Server && manifest.TotalBytes > MaxTransferBytes) ||
             manifest.TopLevel.Distinct(StringComparer.OrdinalIgnoreCase).Count() != manifest.TopLevel.Count ||
             manifest.TopLevel.Any(item => NormalizeRelativePath(item) != item || item.Contains('/') || !seenPaths.Contains(item)))
         {

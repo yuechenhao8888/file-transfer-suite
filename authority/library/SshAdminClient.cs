@@ -77,20 +77,31 @@ public sealed class SshAdminClient
         };
         foreach (var argument in BuildArguments(settings, arguments)) start.ArgumentList.Add(argument);
 
+        cancellationToken.ThrowIfCancellationRequested();
         using var process = new Process { StartInfo = start };
         try { if (!process.Start()) throw new AuthorityException("无法启动系统 SSH。"); }
         catch (System.ComponentModel.Win32Exception exception) { throw new AuthorityException("找不到 Windows 系统 ssh.exe。", exception); }
 
+        void StopProcess()
+        {
+            try { process.Kill(true); }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) when (process.HasExited) { }
+        }
+
+        using var cancelProcess = cancellationToken.Register(StopProcess);
         var outputTask = process.StandardOutput.ReadToEndAsync(cancellationToken);
         var errorTask = process.StandardError.ReadToEndAsync(cancellationToken);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(_timeout);
-        try { await process.WaitForExitAsync(timeout.Token); }
-        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        using var timeout = new CancellationTokenSource(_timeout);
+        try { await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false); }
+        catch (OperationCanceledException)
         {
-            try { process.Kill(true); } catch (InvalidOperationException) { }
+            StopProcess();
+            await process.WaitForExitAsync().ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
             throw new AuthorityException("SSH 操作超时。");
         }
+        cancellationToken.ThrowIfCancellationRequested();
         var output = (await outputTask).Trim();
         var error = (await errorTask).Trim();
         if (process.ExitCode == 64 && arguments.Count >= 2 && arguments[0] == "device" && arguments[1] == "delete") throw new AuthorityException("服务器管理程序尚不支持永久删除，请先更新 server-transfer-admin。");

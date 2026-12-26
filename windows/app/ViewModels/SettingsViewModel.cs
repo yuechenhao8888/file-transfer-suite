@@ -129,19 +129,31 @@ public sealed class SettingsViewModel : ObservableObject
         ServerSpkiSha256 = settings.Server.ServerSpkiSha256;
         IsServerAuthorized = settings.Server.IsAuthorized && _identityProvider.IsAvailable(settings.IdentityKeyName);
 
+        RefreshTrustedNetworks(settings);
+        RefreshTrustedLanPeers(settings);
+        RefreshDirectKnownDevices(settings);
+    }
+
+    private void RefreshTrustedNetworks(AppSettings settings)
+    {
         TrustedNetworks.Clear();
         foreach (var item in settings.TrustedNetworks) TrustedNetworks.Add(item);
         OnPropertyChanged(nameof(HasTrustedNetworks));
+        RefreshCurrentWifi();
+    }
 
+    private void RefreshTrustedLanPeers(AppSettings settings)
+    {
         TrustedLanPeers.Clear();
         foreach (var peer in settings.TrustedLanPeers) TrustedLanPeers.Add(new TrustedLanPeerItemViewModel(peer));
         OnPropertyChanged(nameof(HasTrustedLanPeers));
+    }
 
+    private void RefreshDirectKnownDevices(AppSettings settings)
+    {
         DirectKnownDevices.Clear();
         foreach (var dev in settings.DirectKnownDevices) DirectKnownDevices.Add(dev);
         OnPropertyChanged(nameof(HasDirectKnownDevices));
-
-        RefreshCurrentWifi();
     }
 
     public void RefreshCurrentWifi()
@@ -248,7 +260,7 @@ public sealed class SettingsViewModel : ObservableObject
             if (settings.TrustedNetworks.All(item => !string.Equals(item.Key, wifi.Key, StringComparison.Ordinal)))
                 settings.TrustedNetworks.Add(new TrustedWifi(wifi.Key, wifi.DisplayName, wifi.Ssid, wifi.Bssid, wifi.Gateway, DateTimeOffset.Now));
         });
-        Reload();
+        RefreshTrustedNetworks(_settingsStore.Load());
         StatusMessage = $"已信任 Wi-Fi：{wifi.DisplayName}";
     }
 
@@ -256,7 +268,7 @@ public sealed class SettingsViewModel : ObservableObject
     {
         if (wifi is null) return;
         _settingsStore.Update(settings => settings.TrustedNetworks.RemoveAll(item => string.Equals(item.Key, wifi.Key, StringComparison.Ordinal)));
-        Reload();
+        RefreshTrustedNetworks(_settingsStore.Load());
         StatusMessage = $"已移除可信 Wi-Fi：{wifi.Name}";
     }
 
@@ -264,7 +276,7 @@ public sealed class SettingsViewModel : ObservableObject
     {
         if (peer is null) return;
         _settingsStore.Update(settings => settings.TrustedLanPeers.RemoveAll(item => string.Equals(item.DeviceId, peer.DeviceId, StringComparison.OrdinalIgnoreCase)));
-        Reload();
+        RefreshTrustedLanPeers(_settingsStore.Load());
         StatusMessage = $"已撤销局域网设备信任：{peer.DeviceName}";
     }
 
@@ -272,7 +284,7 @@ public sealed class SettingsViewModel : ObservableObject
     {
         if (device is null) return;
         _settingsStore.Update(settings => settings.DirectKnownDevices.RemoveAll(item => string.Equals(item.DeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase)));
-        Reload();
+        RefreshDirectKnownDevices(_settingsStore.Load());
         StatusMessage = $"已删除 Wi-Fi Direct 设备：{device.DeviceName}";
     }
 }

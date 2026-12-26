@@ -60,10 +60,9 @@ internal sealed record LanPairControl(string PairId, string SessionToken, string
 internal sealed record LanTextMessage(string PairId, string SessionToken, string Text, uint Crc32);
 internal sealed record LanProtocolReply(bool Accepted, string? Error = null);
 
-// Wire framing for Trusted LAN v2 with a strict 9 MiB frame cap.
 internal static class LanProtocol
 {
-    public const int MaxFrameLength = 9 * 1024 * 1024;
+    public const int MaxFrameLength = 13 * 1024 * 1024;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
@@ -121,7 +120,7 @@ internal static class LanProtocol
         var header = new byte[5];
         await stream.ReadExactlyAsync(header, cancellationToken);
         var length = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(1));
-        if (length < 0 || length > MaxFrameLength) throw new TransportException("局域网数据帧无效或超出 9 MiB 上限。");
+        if (length < 0 || length > MaxFrameLength) throw new TransportException("局域网数据帧无效或超出 13 MiB 上限。");
         var payload = new byte[length];
         await stream.ReadExactlyAsync(payload, cancellationToken);
         return new LanFrame((LanFrameType)header[0], payload);

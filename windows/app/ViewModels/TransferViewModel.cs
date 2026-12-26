@@ -364,7 +364,7 @@ public sealed class TransferViewModel : ObservableObject
         try
         {
             await _transport.SendTextAsync(text, CancellationToken.None);
-            MessageText = "";
+            if (string.Equals(MessageText, text, StringComparison.Ordinal)) MessageText = "";
             FeedbackMessage = "文字已发送";
         }
         catch (Exception exception)

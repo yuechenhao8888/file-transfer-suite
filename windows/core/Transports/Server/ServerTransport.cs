@@ -244,7 +244,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
                 linked.Token);
 
             ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, "等待对端校验确认…", plan.Manifest.TotalBytes, plan.Manifest.TotalBytes, totalChunks, totalChunks));
-            await WaitForCompletedTerminalAsync(api, transferId, signal, linked.Token);
+            await WaitForCompletedTerminalAsync(api.GetTransferAsync, transferId, signal, linked.Token);
 
             completedOk = true;
             completionMessage = isMessage ? "文字已发送并被对端确认" : "发送完成";
@@ -535,7 +535,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
         }
     }
 
-    private async Task WaitForCompletedTerminalAsync(ServerApiClient api, string transferId, SemaphoreSlim signal, CancellationToken cancellationToken)
+    internal async Task WaitForCompletedTerminalAsync(Func<string, CancellationToken, Task<TransferResponse>> getTransfer, string transferId, SemaphoreSlim signal, CancellationToken cancellationToken)
     {
         while (true)
         {
@@ -547,9 +547,13 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
             }
             try
             {
-                await api.GetTransferAsync(transferId, cancellationToken);
+                await getTransfer(transferId, cancellationToken);
             }
-            catch (ApiException exception) when (exception.StatusCode is 404 or 410)
+            catch (ApiException exception) when (exception.StatusCode == 410 && exception.Code == "TRANSFER_COMPLETED")
+            {
+                return;
+            }
+            catch (ApiException exception) when (exception.StatusCode == 404)
             {
                 await Task.Delay(300, cancellationToken);
                 if (_terminalEvents.TryGetValue(transferId, out var arrived))
@@ -557,7 +561,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
                     if (arrived == "transfer.completed") return;
                     throw MapTerminalEvent(arrived);
                 }
-                throw new ApiException(exception.Code is "TRANSFER_EXPIRED" ? "TRANSFER_EXPIRED" : "TRANSFER_NOT_FOUND", exception.StatusCode);
+                throw;
             }
             await WaitSignalOrTimeoutAsync(signal, TimeSpan.FromSeconds(2), cancellationToken);
         }

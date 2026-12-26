@@ -184,7 +184,7 @@ class TrustedLanTransport(
                 LanTextMessage(session.pairId, session.sessionToken, text, crc),
                 "文字消息"
             )
-            LanProtocol.connect(session.peerIp, session.peerPort).use { socket ->
+            withControlSocket(session.peerIp, session.peerPort) { socket ->
                 val output = DataOutputStream(socket.getOutputStream())
                 val input = DataInputStream(socket.getInputStream())
                 LanProtocol.writeFrame(output, LanFrameType.Text, payload)
@@ -196,17 +196,18 @@ class TrustedLanTransport(
 
     override suspend fun sendFiles(plan: TransferPlan) {
         withContext(Dispatchers.IO) {
-            val session = pair ?: throw TransportException("尚未连接对端设备。")
-            if (outgoingJob != null || incoming != null) {
-                throw TransportException("当前已有传输任务正在进行。")
-            }
             val transferId = UUID.randomUUID().toString().replace("-", "")
             val items = plan.manifest.entries
                 .filter { it.type == "file" }
                 .map { TransferItemInfo(it.path.substringAfterLast('/'), it.path, it.type, it.size) }
             val job = coroutineContext[Job]
-            outgoingJob = job
-            outgoingTransferId = transferId
+            val session = stateMutex.withLock {
+                val current = pair ?: throw TransportException("尚未连接对端设备。")
+                if (outgoingJob != null || incoming != null) throw TransportException("当前已有传输任务正在进行。")
+                outgoingJob = job
+                outgoingTransferId = transferId
+                current
+            }
             var completedOk = false
             var completionMessage = "发送失败"
             try {
@@ -274,8 +275,8 @@ class TrustedLanTransport(
                 throw exception
             } finally {
                 transferSockets.remove(transferId)
-                outgoingJob = null
                 outgoingTransferId = null
+                outgoingJob = null
                 _events.tryEmit(
                     TransportEvent.TransferCompleted(
                         TransferCompletedEvent(TransferDirection.Send, transferId, completedOk, completionMessage, emptyList(), items)
@@ -394,8 +395,8 @@ class TrustedLanTransport(
         listener = null
         acceptJob?.cancel()
         acceptJob = null
-        clients.toList().forEach { runCatching { it.close() } }
-        clients.clear()
+        synchronized(clients) { clients.toList().also { clients.clear() } }
+            .forEach { runCatching { it.close() } }
         transferSockets.values.forEach { runCatching { it.close() } }
         transferSockets.clear()
         discoveryId = null
@@ -515,11 +516,25 @@ class TrustedLanTransport(
         }
     }
 
+    private inline fun withControlSocket(host: String, port: Int, block: (Socket) -> Unit) {
+        Socket().use { socket ->
+            clients.add(socket)
+            try {
+                if (!started || listener == null) throw CancellationException("已停止")
+                socket.soTimeout = 10_000
+                LanProtocol.connect(host, port, socket = socket)
+                block(socket)
+            } finally {
+                clients.remove(socket)
+            }
+        }
+    }
+
     private suspend fun runInitiatorAuth(peer: LanDiscoveryPeer) {
         val myDisc = discoveryId ?: return
         val nonceA = CryptoCodec.randomBytes(32)
         val myName = settingsRepository.load().deviceName
-        LanProtocol.connect(peer.host, peer.port).use { socket ->
+        withControlSocket(peer.host, peer.port) { socket ->
             val input = DataInputStream(socket.getInputStream())
             val output = DataOutputStream(socket.getOutputStream())
             val hello = AuthHello(
@@ -566,6 +581,7 @@ class TrustedLanTransport(
             if (!LanProtocol.decode(acceptedFrame.payload, AuthAccepted::class.java).accepted) return
 
             val sessionToken = CryptoCodec.lanSessionToken(expectedPairId, nonceA, nonceB)
+            socket.soTimeout = (options.pairConfirmationTimeoutMs + 15_000L).toInt()
             val remoteTrustDeferred = scope.async(Dispatchers.IO) {
                 readTrustConfirm(input, expectedPairId, sessionToken)
             }

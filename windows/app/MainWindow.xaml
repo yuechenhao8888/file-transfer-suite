@@ -3,7 +3,7 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:infra="clr-namespace:FT.Windows.Infrastructure"
         Icon="Assets/Logo.ico"
-        Title="文件传输"
+        Title="文件传输 v2.0"
         Width="900"
         Height="640"
         MinWidth="900"
@@ -28,7 +28,19 @@
                 <TextBlock Text="文件传输" FontSize="24" FontWeight="Bold" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <Button Content="设置" Command="{Binding ShowSettingsCommand}" Style="{StaticResource PrimaryButton}" Margin="0,0,10,0"/>
-                    <Button Content="刷新" Command="{Binding Home.RefreshCommand}" Style="{StaticResource SecondaryButton}"/>
+                    <Button Content="刷新" Command="{Binding Home.RefreshCommand}" Style="{StaticResource SecondaryButton}" Margin="0,0,8,0"/>
+                    <Button Click="ShowAbout_Click" Style="{StaticResource TopBarGhostButton}">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <Viewbox Width="15" Height="15" Margin="0,0,5,0" VerticalAlignment="Center">
+                                <Canvas Width="24" Height="24">
+                                    <Ellipse Width="20" Height="20" Canvas.Left="2" Canvas.Top="2" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2"/>
+                                    <Line X1="12" Y1="11" X2="12" Y2="16.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                                    <Ellipse Width="2.4" Height="2.4" Canvas.Left="10.8" Canvas.Top="6.8" Fill="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}"/>
+                                </Canvas>
+                            </Viewbox>
+                            <TextBlock Text="关于软件" VerticalAlignment="Center"/>
+                        </StackPanel>
+                    </Button>
                 </StackPanel>
             </Grid>
 

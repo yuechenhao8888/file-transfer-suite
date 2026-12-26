@@ -1,3 +1,4 @@
+.coop/
 .dev-cache/
 .gradle/
 .idea/
@@ -10,6 +11,7 @@
 **/local.properties
 node_modules/
 dist/
+/release/
 成果 android apk/
 成果 windows exe/
 *.apk

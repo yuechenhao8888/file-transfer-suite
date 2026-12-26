@@ -462,7 +462,7 @@ private fun AboutSectionCard() {
                 context.packageManager.getPackageInfo(context.packageName, 0)
             }
             info.versionName
-        }.getOrNull().orEmpty().ifBlank { "2.0" }
+        }.getOrNull().orEmpty().ifBlank { "2.1" }
         formatAboutVersion(raw)
     }
     var emailCopied by remember { mutableStateOf(false) }

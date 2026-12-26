@@ -7,6 +7,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>FT.Windows</AssemblyName>
     <RootNamespace>FT.Windows</RootNamespace>
+    <Version>2.0</Version>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\Logo.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>

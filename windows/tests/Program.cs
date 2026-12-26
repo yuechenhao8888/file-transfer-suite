@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
@@ -12,6 +13,8 @@ using FT.Windows.Core.Storage;
 using FT.Windows.Core.Transports;
 using FT.Windows.Core.Transports.Server;
 using FT.Windows.Core.Transports.TrustedLan;
+using FT.Windows.Core.Transports.WifiDirect;
+using FT.Windows.ViewModels;
 
 namespace FT.Windows.Tests;
 
@@ -27,6 +30,7 @@ internal static class Program
         {
             Console.WriteLine("=== [1/3] Running Unit & Security Tests ===");
             RunUnitAndSecurityTests(workRoot);
+            await RunM2RegressionTestsAsync(workRoot);
 
             Console.WriteLine("=== [2/3] Running Trusted LAN v2 Offline Dual-Instance E2E ===");
             await RunTrustedLanE2ETestsAsync(workRoot);
@@ -67,6 +71,9 @@ internal static class Program
         Assert(FirewallAccessService.ValidateHelperArguments(["--configure-firewall", selfPath, validRule], selfPath, out var outProg, out var outRule), "Valid firewall helper args should pass.");
         Assert(string.Equals(outProg, Path.GetFullPath(selfPath), StringComparison.OrdinalIgnoreCase), "Resolved program path mismatch.");
         Assert(outRule == validRule, "Resolved rule name mismatch.");
+        var directRule = FirewallAccessService.RuleName(selfPath, wifiDirect: true);
+        Assert(directRule != validRule && FirewallAccessService.ValidateHelperArguments(["--configure-firewall", selfPath, directRule], selfPath, out _, out _), "Direct must have a separate validated rule.");
+        Assert(!FirewallAccessService.ValidateHelperArguments(["--configure-firewall", Path.Combine(workRoot, "other.exe"), directRule], selfPath, out _, out _), "Direct must validate the executable path.");
         Assert(!FirewallAccessService.ValidateHelperArguments(["--configure-firewall", Path.Combine(workRoot, "evil.exe"), validRule], selfPath, out _, out _), "External path injection must be rejected.");
         Assert(!FirewallAccessService.ValidateHelperArguments(["--configure-firewall", selfPath, "ArbitraryRule"], selfPath, out _, out _), "Arbitrary rule name must be rejected.");
         Assert(!FirewallAccessService.ValidateHelperArguments(["--configure-firewall", selfPath], selfPath, out _, out _), "Missing argument count must be rejected.");
@@ -128,7 +135,8 @@ internal static class Program
         File.WriteAllText(Path.Combine(linkTarget, "secret.txt"), "nope");
         var junctionPath = Path.Combine(realDir, "junction");
         CreateJunction(junctionPath, linkTarget);
-        AssertThrows<InvalidOperationException>(() => FilePlanner.BuildFiles([realDir]), "FilePlanner must reject junctions/reparse points.");
+        try { AssertThrows<InvalidOperationException>(() => FilePlanner.BuildFiles([realDir]), "FilePlanner must reject junctions/reparse points."); }
+        finally { Directory.Delete(junctionPath); }
 
         AssertThrows<InvalidDataException>(() => FilePlanner.SafeDestination(planRoot, "../escape.txt"), "Traversal ../ must be rejected.");
         AssertThrows<InvalidDataException>(() => FilePlanner.SafeDestination(planRoot, "a/../../escape.txt"), "Nested traversal must be rejected.");
@@ -153,9 +161,232 @@ internal static class Program
         Directory.CreateDirectory(staleDir);
         File.WriteAllText(Path.Combine(staleDir, "partial.bin"), "garbage");
         StagingSink.CleanupStale(staleInbox);
-        Assert(!Directory.Exists(staleDir), "Stale .part directory must be cleaned.");
+        Assert(File.ReadAllText(Path.Combine(staleDir, "partial.bin")) == "garbage", "An unmarked user directory must be preserved.");
 
         Console.WriteLine("  [PASS] Unit & Security tests passed.");
+    }
+
+    private static async Task RunM2RegressionTestsAsync(string root)
+    {
+        TestStaging(root);
+        TestOfflineSize(root);
+        await TestFrameLimitsAsync();
+        var store = new UnifiedSettingsStore(Path.Combine(root, "m2", "settings.json"));
+        store.Update(s => s.InboxPath = Path.Combine(root, "m2", "inbox"));
+        using var wifi = new DummyWifiProvider { Current = new("wifi", "Test", "Test", "", "", Guid.NewGuid()) };
+        var identity = new CngIdentityKeyProvider();
+        store.Update(s =>
+        {
+            s.DirectKnownDevices.Add(new(Guid.NewGuid().ToString("N"), "Peer", DateTimeOffset.UtcNow));
+            s.TrustedLanPeers.Add(new(Guid.NewGuid().ToString("N"), "Peer", "AQ", DateTimeOffset.UtcNow, DateTimeOffset.UtcNow));
+        });
+        var settings = new SettingsViewModel(store, identity, wifi)
+        {
+            DeviceName = "Unsaved", InboxPath = "Draft", ServerUrl = "https://example.invalid", ServerSpkiSha256 = "draft"
+        };
+        settings.TrustCurrentWifiCommand.Execute(null);
+        Assert(settings.IsCurrentWifiTrusted, "Trust action did not refresh current network.");
+        settings.RemoveTrustedWifiCommand.Execute(settings.TrustedNetworks.Single());
+        settings.RemoveTrustedLanPeerCommand.Execute(settings.TrustedLanPeers.Single());
+        settings.RemoveDirectKnownDeviceCommand.Execute(settings.DirectKnownDevices.Single());
+        Assert(!settings.IsCurrentWifiTrusted && settings.TrustedNetworks.Count + settings.TrustedLanPeers.Count + settings.DirectKnownDevices.Count == 0, "Trust lists did not refresh.");
+        Assert(settings.DeviceName == "Unsaved" && settings.InboxPath == "Draft" && settings.ServerUrl == "https://example.invalid" && settings.ServerSpkiSha256 == "draft", "List action overwrote unsaved form.");
+        Console.WriteLine("  [PASS] Settings drafts and trust lists.");
+
+        await using var server = new ServerTransport(store, identity);
+        using var signal = new SemaphoreSlim(0, 1);
+        Task CheckTerminal(int status, string code) => server.WaitForCompletedTerminalAsync(
+            (_, _) => Task.FromException<TransferResponse>(new ApiException(code, status)), "test", signal, CancellationToken.None);
+        await CheckTerminal(410, "TRANSFER_COMPLETED");
+        foreach (var (status, code) in new[] { (404, "TRANSFER_NOT_FOUND"), (404, "TRANSFER_COMPLETED"), (410, "TRANSFER_EXPIRED"), (410, "TRANSFER_DELETED"), (410, "TRANSFER_REPLACED") })
+        {
+            try { await CheckTerminal(status, code); }
+            catch (ApiException ex) when (ex.StatusCode == status && ex.Code == code) { continue; }
+            throw new InvalidOperationException($"Unexpected success: {status} {code}");
+        }
+        Console.WriteLine("  [PASS] Only 410 TRANSFER_COMPLETED confirms completion.");
+        await TestNetworkChangesAsync(store, identity);
+        await TestDirectLifecycleAsync(store, root);
+    }
+
+    private static void TestStaging(string root)
+    {
+        var inbox = Path.Combine(root, "rollback");
+        using (var sink = new StagingSink(inbox, "active"))
+        {
+            var userFile = Path.Combine(inbox, "a.txt");
+            File.WriteAllText(userFile, "existing");
+            var stagedFile = Path.Combine(sink.StagingRoot, "a.txt");
+            File.WriteAllText(stagedFile, "new");
+            Directory.CreateDirectory(Path.Combine(sink.StagingRoot, "folder"));
+            var marker = Directory.GetFiles(Directory.GetParent(sink.StagingRoot)!.FullName).Single();
+            AssertThrows<IOException>(() => File.OpenRead(marker).Dispose(), "Staging marker must be locked.");
+            StagingSink.CleanupStale(inbox);
+            Assert(File.Exists(stagedFile), "Cleanup deleted a live transfer.");
+            AssertThrows<InvalidDataException>(() => sink.FinalizeToInbox(["a.txt", "folder", "missing"]), "Missing last item should roll back the batch.");
+            Assert(File.ReadAllText(userFile) == "existing" && File.ReadAllText(stagedFile) == "new" && !File.Exists(Path.Combine(inbox, "a (1).txt")), "Rollback damaged the existing or renamed file.");
+            Assert(Directory.Exists(Path.Combine(sink.StagingRoot, "folder")) && !Directory.Exists(Path.Combine(inbox, "folder")), "Directory was not rolled back.");
+        }
+        Assert(!Directory.EnumerateDirectories(inbox, "*.part").Any(), "Dispose left a staging directory.");
+        var stale = Path.Combine(inbox, ".ft-staging-stale.part");
+        var invalid = Path.Combine(inbox, ".ft-staging-unrelated.part");
+        foreach (var path in new[] { stale, invalid })
+        {
+            Directory.CreateDirectory(Path.Combine(path, "data"));
+            File.WriteAllText(Path.Combine(path, ".ft-owner.lock"), path == stale ? "FT.Windows.Staging.v1" : "unrelated");
+        }
+        StagingSink.CleanupStale(inbox);
+        Assert(!Directory.Exists(stale) && Directory.Exists(Path.Combine(invalid, "data")), "Cleanup did not verify marker ownership.");
+        Console.WriteLine("  [PASS] Staging lock, marker, user files and multi-item rollback.");
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool DeviceIoControl(Microsoft.Win32.SafeHandles.SafeFileHandle file, uint code,
+        IntPtr input, int inputSize, IntPtr output, int outputSize, out int returned, IntPtr overlapped);
+
+    private static void TestOfflineSize(string root)
+    {
+        var path = Path.Combine(root, "sparse.bin");
+        using (var file = File.Create(path))
+        {
+            Assert(DeviceIoControl(file.SafeFileHandle, 0x900C4, IntPtr.Zero, 0, IntPtr.Zero, 0, out _, IntPtr.Zero), "Sparse test file creation failed.");
+            file.SetLength(20L * 1024 * 1024 * 1024 + 1);
+        }
+        AssertThrows<InvalidOperationException>(() => FilePlanner.BuildFiles([path], TransferMode.Server), "Server accepted >20 GiB.");
+        foreach (var mode in new[] { TransferMode.TrustedLan, TransferMode.WifiDirect })
+        {
+            var plan = FilePlanner.BuildFiles([path], mode);
+            Assert(plan.Chunks.Count == 2561 && plan.Chunks[^1].Length == 1, "Offline chunk planning mismatch.");
+            FilePlanner.ValidateManifest(plan.Manifest, mode);
+            AssertThrows<InvalidDataException>(() => FilePlanner.ValidateManifest(plan.Manifest, TransferMode.Server), "Server accepted oversized manifest.");
+        }
+        File.Delete(path);
+        Console.WriteLine("  [PASS] 20 GiB + 1 sparse file, offline planning and server limits.");
+    }
+
+    private static async Task TestFrameLimitsAsync()
+    {
+        var text = new string('\u0001', 2 * 1024 * 1024);
+        var crc = Crc32.Compute(FilePlanner.BuildText(text).MessageBytes!);
+        const int cap = 13 * 1024 * 1024;
+        Assert(LanProtocol.MaxFrameLength == cap && DirectProtocol.MaxFrameLength == cap, "Offline caps differ.");
+        using var stream = new MemoryStream();
+        await LanProtocol.WriteJsonAsync(stream, LanFrameType.Text, new LanTextMessage("pair", "session", text, crc), default);
+        Assert(stream.Length > 12 * 1024 * 1024 && stream.Length <= cap + 5, "Worst-case LAN frame size mismatch.");
+        stream.Position = 0;
+        var lan = await LanProtocol.ReadFrameAsync(stream, default);
+        Assert(LanProtocol.Deserialize<LanTextMessage>(lan.Payload).Text == text, "LAN text was altered.");
+        stream.SetLength(0);
+        await DirectProtocol.WriteJsonAsync(stream, DirectFrameType.Text, new DirectTextMessage("pair", "link", text, crc, "tag"), default);
+        Assert(stream.Length > 12 * 1024 * 1024 && stream.Length <= cap + 5, "Worst-case Direct frame size mismatch.");
+        stream.Position = 0;
+        var direct = await DirectProtocol.ReadFrameAsync(stream, default);
+        Assert(DirectProtocol.Deserialize<DirectTextMessage>(direct.Payload).Text == text, "Direct text was altered.");
+        var oversized = new TransferManifest(1, [new string('x', cap)], [], 0, 0);
+        foreach (var mode in new[] { TransferMode.TrustedLan, TransferMode.WifiDirect })
+        {
+            stream.SetLength(0);
+            try
+            {
+                if (mode == TransferMode.TrustedLan)
+                    await LanProtocol.WriteJsonAsync(stream, LanFrameType.TransferOffer, new LanTransferOffer("p", "s", "id", oversized), default);
+                else
+                    await DirectProtocol.WriteJsonAsync(stream, DirectFrameType.TransferOffer, new DirectTransferOffer("p", "l", "id", oversized, "tag"), default);
+            }
+            catch (TransportException) when (stream.Length == 0) { continue; }
+            throw new InvalidOperationException("Oversized offer must fail before writing its header.");
+        }
+        Console.WriteLine("  [PASS] Worst-case UTF-8 text and actual serialized Offer limits.");
+    }
+
+    private static TransferManifest UncreatableManifest()
+    {
+        var name = new string('a', 256);
+        return new(1, [name], [new(name, "file", 0, 0, 0, DateTimeOffset.UtcNow)], 0, 0);
+    }
+
+    private static async Task TestNetworkChangesAsync(UnifiedSettingsStore store, CngIdentityKeyProvider identity)
+    {
+        using var wifi = new DummyWifiProvider();
+        store.Update(s =>
+        {
+            s.IdentityKeyName = CreatedCngKeys.First();
+            s.TrustedNetworks.Add(new("trusted", "Test", "Test", "", "", DateTimeOffset.UtcNow));
+        });
+        var options = new TrustedLanOptions
+        {
+            BindAddress = IPAddress.Loopback, DiscoveryPort = GetFreeUdpPort(),
+            SkipFirewallCheck = true, UseLoopbackDiscovery = true
+        };
+        await using var lan = new TrustedLanTransport(store, identity, wifi, options);
+        await lan.StartAsync(default);
+        Assert(lan.State == ConnectionState.Error, "Expected disconnected Wi-Fi.");
+        var ready = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        lan.ConnectionStateChanged += (state, _) => { if (state == ConnectionState.WaitingForPeer) ready.TrySetResult(); };
+        wifi.Current = new("trusted", "Test", "Test", "", "", Guid.NewGuid());
+        for (var i = 0; i < 10; i++) wifi.Notify();
+        await ready.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert(wifi.Reads == 2 && lan.ListenPort != 0, "Obsolete Wi-Fi events were not coalesced.");
+        wifi.Notify();
+        await lan.StopAsync();
+        await Task.Delay(650);
+        Assert(wifi.Reads == 2 && lan.State == ConnectionState.Disconnected, "Pending network event restarted a stopped listener.");
+        using var probe = new UdpClient(new IPEndPoint(IPAddress.Loopback, options.DiscoveryPort));
+        Console.WriteLine("  [PASS] LAN network burst, pending change cancellation and socket release.");
+    }
+
+    private static async Task TestDirectLifecycleAsync(UnifiedSettingsStore store, string root)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var ct = timeout.Token;
+        await using var direct = new WifiDirectTransport(store);
+        var vm = new TransferViewModel(direct, store);
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(WifiDirectTransport);
+        var pairType = type.GetNestedType("DirectPairSession", BindingFlags.NonPublic)!;
+        var pair = Activator.CreateInstance(pairType, "pair", "link", "peer", "Test", "token", IPAddress.Loopback, port)!;
+        type.GetField("_settings", flags)!.SetValue(direct, store.Load());
+        type.GetField("_pair", flags)!.SetValue(direct, pair);
+        type.GetMethod("SetState", flags)!.Invoke(direct, [ConnectionState.Connected, "Test"]);
+        var offerTag = DirectPairAuthentication.Tag(DirectPairAuthentication.SharedSecret, "offer", "pair", "link", "test");
+        var offer = new DirectTransferOffer("pair", "link", "test", UncreatableManifest(), offerTag);
+        var accepted = await (Task<bool>)type.GetMethod("HandleOfferAsync", flags)!.Invoke(direct, [offer, ct])!;
+        Assert(!accepted && !Directory.EnumerateDirectories(store.Load().InboxPath, "*.part").Any(), "Direct preallocation left staging behind.");
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            try { await direct.SendFilesAsync([Path.Combine(root, "absent.bin")], ct); }
+            catch (FileNotFoundException) when (!direct.IsTransferring) { continue; }
+            throw new InvalidOperationException("Failed planning left Direct busy.");
+        }
+        foreach (var edit in new[] { true, false })
+        {
+            vm.MessageText = "snapshot";
+            var send = (Task)typeof(TransferViewModel).GetMethod("SendTextAsync", flags)!.Invoke(vm, null)!;
+            using var client = await listener.AcceptTcpClientAsync(ct);
+            var stream = client.GetStream();
+            var request = await DirectProtocol.ReadFrameAsync(stream, ct);
+            Assert(DirectProtocol.Deserialize<DirectTextMessage>(request.Payload).Text == "snapshot", "Unexpected draft.");
+            if (edit) vm.MessageText = "next";
+            await DirectProtocol.WriteJsonAsync(stream, DirectFrameType.Reply, new DirectProtocolReply(true), ct);
+            await send.WaitAsync(ct);
+            Assert(vm.MessageText == (edit ? "next" : ""), "Sending did not preserve the current draft.");
+        }
+        vm.Detach();
+        var heartbeat = (Task)type.GetMethod("HeartbeatLoopAsync", flags)!.Invoke(direct, [pair, ct])!;
+        type.GetField("_heartbeatTask", flags)!.SetValue(direct, heartbeat);
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            using var client = await listener.AcceptTcpClientAsync(ct);
+            var stream = client.GetStream();
+            Assert((await DirectProtocol.ReadFrameAsync(stream, ct)).Type == DirectFrameType.Ping, "Expected Direct ping.");
+            await DirectProtocol.WriteJsonAsync(stream, DirectFrameType.Reply, new DirectProtocolReply(false), ct);
+        }
+        await heartbeat.WaitAsync(ct);
+        Assert(direct.ConnectedPeer is null && direct.State == ConnectionState.WaitingForPeer, "Heartbeat failed to release link.");
+        Console.WriteLine("  [PASS] Direct planning failures, in-flight draft edits and heartbeat cleanup.");
     }
 
     private static async Task RunTrustedLanE2ETestsAsync(string workRoot)
@@ -229,6 +460,20 @@ internal static class Program
             await transportB.RespondToPairConfirmationAsync(reqB.RequestId, true);
             await Task.WhenAll(connectedA.Task, connectedB.Task).WaitAsync(TimeSpan.FromSeconds(10));
             Assert(storeA.Load().TrustedLanPeers.Count == 1 && storeB.Load().TrustedLanPeers.Count == 1, "Confirmed peers must be persisted in TrustedLanPeers.");
+
+            var invalidPlan = UncreatableManifest();
+            var pair = typeof(TrustedLanTransport).GetField("_pair", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(transportA)!;
+            var pairId = (string)pair.GetType().GetProperty("PairId")!.GetValue(pair)!;
+            var token = (string)pair.GetType().GetProperty("SessionToken")!.GetValue(pair)!;
+            using (var attempt = new TcpClient())
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await attempt.ConnectAsync(IPAddress.Loopback, transportB.ListenPort, timeout.Token);
+                var stream = attempt.GetStream();
+                await LanProtocol.WriteJsonAsync(stream, LanFrameType.TransferOffer, new LanTransferOffer(pairId, token, "test", invalidPlan), timeout.Token);
+                var reply = await LanProtocol.ReadFrameAsync(stream, timeout.Token);
+                Assert(!LanProtocol.Deserialize<LanProtocolReply>(reply.Payload).Accepted && !Directory.EnumerateDirectories(inboxB, "*.part").Any(), "LAN preallocation left staging behind.");
+            }
 
             var receivedTextTcs = new TaskCompletionSource<ReceivedTextEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
             Action<ReceivedTextEvent> lanTextHandler = ev => receivedTextTcs.TrySetResult(ev);
@@ -323,12 +568,12 @@ internal static class Program
         await using var stream = client.GetStream();
         var header = new byte[5];
         header[0] = (byte)LanFrameType.AuthHello;
-        BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(1), 9 * 1024 * 1024 + 1);
+        BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(1), 13 * 1024 * 1024 + 1);
         await stream.WriteAsync(header);
         await stream.FlushAsync();
         var buf = new byte[1];
         var read = await stream.ReadAsync(buf);
-        Assert(read == 0, "Server must close connection immediately on > 9 MiB frame.");
+        Assert(read == 0, "Server must close connection immediately on > 13 MiB frame.");
     }
 
     private static async Task TestForgedSignatureAttackAsync(ushort port)
@@ -357,8 +602,12 @@ internal static class Program
     private static async Task RunServerE2ETestsAsync(string workRoot)
     {
         var serverRoot = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "server"));
-        var serverDll = Path.Combine(serverRoot, "host", "bin", "Release", "net10.0", "server-transfer-server.dll");
-        var adminDll = Path.Combine(serverRoot, "admin", "bin", "Release", "net10.0", "server-transfer-admin.dll");
+        var configuration = new DirectoryInfo(AppContext.BaseDirectory).Parent!.Name;
+        if (!File.Exists(Path.Combine(serverRoot, "host", "bin", configuration, "net10.0", "server-transfer-server.dll")) ||
+            !File.Exists(Path.Combine(serverRoot, "admin", "bin", configuration, "net10.0", "server-transfer-admin.dll")))
+            configuration = "Release";
+        var serverDll = Path.Combine(serverRoot, "host", "bin", configuration, "net10.0", "server-transfer-server.dll");
+        var adminDll = Path.Combine(serverRoot, "admin", "bin", configuration, "net10.0", "server-transfer-admin.dll");
         if (!File.Exists(serverDll) || !File.Exists(adminDll))
             throw new FileNotFoundException("Built server DLLs not found. Run dotnet build on server/ first.");
 
@@ -696,8 +945,11 @@ internal static class Program
 
     private sealed class DummyWifiProvider : IWifiNetworkProvider
     {
-        public event Action? Changed { add { } remove { } }
-        public WifiSnapshot? GetCurrent() => null;
+        public event Action? Changed;
+        public void Notify() => Changed?.Invoke();
+        public WifiSnapshot? Current { get; set; }
+        public int Reads { get; private set; }
+        public WifiSnapshot? GetCurrent() { Reads++; return Current; }
         public bool HasWifiAdapter() => true;
         public void Dispose() { }
     }

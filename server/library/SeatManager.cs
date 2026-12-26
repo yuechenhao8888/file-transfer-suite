@@ -8,9 +8,38 @@ public sealed class SeatManager(ServerOptions options, EventHub events, StateSto
     private readonly object _sync = new();
     private readonly Dictionary<string, MutableSession> _byToken = new(StringComparer.Ordinal);
     private readonly Dictionary<string, MutableSession> _byDevice = new(StringComparer.Ordinal);
-    private readonly Channel<bool> _seatVacancies = Channel.CreateUnbounded<bool>(new UnboundedChannelOptions { SingleReader = true, SingleWriter = false });
+    private readonly Channel<long> _seatVacancies = Channel.CreateUnbounded<long>(new UnboundedChannelOptions { SingleReader = true });
+    private readonly SemaphoreSlim _seatAcquired = new(0, 1);
+    private long _generation = 1;
 
-    public ChannelReader<bool> SeatVacancies => _seatVacancies.Reader;
+    public ChannelReader<long> SeatVacancies => _seatVacancies.Reader;
+
+    internal long GetTransferGeneration(SessionContext sender, SessionContext receiver)
+    {
+        lock (_sync)
+        {
+            var cutoff = DateTimeOffset.UtcNow - options.SessionIdleTimeout;
+            if (!_byToken.TryGetValue(sender.AccessToken, out var from) || from.DeviceId != sender.DeviceId ||
+                !_byToken.TryGetValue(receiver.AccessToken, out var to) || to.DeviceId != receiver.DeviceId ||
+                from.Role != DeviceRole.Send || to.Role != DeviceRole.Receive ||
+                from.LastSeen <= cutoff || to.LastSeen <= cutoff)
+                throw ProtocolException.Conflict("ROLE_MISMATCH");
+            return _generation;
+        }
+    }
+
+    internal Task WaitForCleanupAsync(TimeSpan delay, CancellationToken cancellationToken)
+    {
+        lock (_sync)
+        {
+            if (_byDevice.Count > 0)
+            {
+                var untilIdle = _byDevice.Values.Min(item => item.LastSeen) + options.SessionIdleTimeout - DateTimeOffset.UtcNow;
+                if (untilIdle < delay) delay = untilIdle;
+            }
+        }
+        return _seatAcquired.WaitAsync(delay < TimeSpan.FromMilliseconds(1) ? TimeSpan.FromMilliseconds(1) : delay, cancellationToken);
+    }
 
     public async Task<SessionContext> AcquireAsync(string deviceId, string deviceName, CancellationToken cancellationToken)
     {
@@ -27,6 +56,7 @@ public sealed class SeatManager(ServerOptions options, EventHub events, StateSto
             var session = new MutableSession(token, deviceId, deviceName, DeviceRole.None, DateTimeOffset.UtcNow);
             _byToken[token] = session;
             _byDevice[deviceId] = session;
+            if (_byDevice.Count == 1 && _seatAcquired.CurrentCount == 0) _seatAcquired.Release();
             created = Snapshot(session);
             peers = _byDevice.Values.Where(item => item.DeviceId != deviceId).Select(Snapshot).ToArray();
         }
@@ -148,7 +178,7 @@ public sealed class SeatManager(ServerOptions options, EventHub events, StateSto
     private void PruneLocked(List<string> removed)
     {
         var cutoff = DateTimeOffset.UtcNow - options.SessionIdleTimeout;
-        foreach (var session in _byDevice.Values.Where(item => item.LastSeen < cutoff).ToArray()) RemoveLocked(session, true, removed);
+        foreach (var session in _byDevice.Values.Where(item => item.LastSeen <= cutoff).ToArray()) RemoveLocked(session, true, removed);
     }
 
     private void RemoveLocked(MutableSession session, bool notify, List<string> removed)
@@ -160,7 +190,7 @@ public sealed class SeatManager(ServerOptions options, EventHub events, StateSto
             _byDevice.Remove(session.DeviceId);
             removed.Add(session.DeviceId);
         }
-        if (bothSeatsWereOccupied && _byDevice.Count < 2) _seatVacancies.Writer.TryWrite(true);
+        if (bothSeatsWereOccupied && _byDevice.Count < 2) _seatVacancies.Writer.TryWrite(_generation++);
         if (notify)
             foreach (var peer in _byDevice.Values) events.Publish(peer.DeviceId, "seat.peer_left", new { deviceId = session.DeviceId });
     }

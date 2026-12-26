@@ -27,6 +27,8 @@ import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.File
 import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.SocketAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.nio.file.Files
@@ -34,6 +36,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 private class FakeWifiDirectPlatform(
     private val readyError: Exception? = null,
+    private val join: DirectNetworkLink? = null,
+    private val peerPort: () -> Int = { DirectProtocol.PORT },
     private val onCreateGroup: suspend (Int) -> Unit = { _ -> }
 ) : WifiDirectPlatform {
     val ensureReadyCalls = AtomicInteger(0)
@@ -46,15 +50,27 @@ private class FakeWifiDirectPlatform(
         if (readyError != null) throw readyError
     }
 
-    override suspend fun tryJoin(localToken: String): DirectNetworkLink? = null
+    override suspend fun tryJoin(localToken: String): DirectNetworkLink? = join
 
     override suspend fun createGroup(profile: DirectWifiProfile) {
         val attempt = createGroupCalls.incrementAndGet()
         onCreateGroup(attempt)
     }
 
-    override fun openSocket(network: android.net.Network?, address: InetAddress, port: Int, connectTimeoutMs: Int): Socket =
-        Socket(address, port)
+    val connections = AtomicInteger()
+    val firstReply = CompletableDeferred<Unit>()
+
+    override fun createSocket(network: android.net.Network?): Socket = object : Socket() {
+        override fun connect(endpoint: SocketAddress, timeout: Int) {
+            super.connect(InetSocketAddress(InetAddress.getLoopbackAddress(), peerPort()), timeout)
+            connections.incrementAndGet()
+        }
+
+        override fun close() {
+            super.close()
+            firstReply.complete(Unit)
+        }
+    }
 
     override suspend fun release() {
         releaseCalls.incrementAndGet()
@@ -163,6 +179,45 @@ class WifiDirectTransportTest {
             assertEquals(afterStop, platform.createGroupCalls.get())
         } finally {
             transport.destroy()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun peerConfirmsFirstThenAndroidSendsConfirmationAndBothConnect(): Unit = runBlocking {
+        val root = Files.createTempDirectory("ft-direct-confirm-").toFile()
+        val hostSettings = InMemorySettingsRepository(AppSettings(deviceName = "Peer"))
+        val androidSettings = InMemorySettingsRepository(AppSettings(deviceName = "Android"))
+        val ready = CompletableDeferred<Unit>()
+        lateinit var android: WifiDirectTransport
+        val hostWifi = FakeWifiDirectPlatform(peerPort = { android.currentListenPort }, onCreateGroup = { ready.complete(Unit) })
+        val host = WifiDirectTransport(hostSettings, File(root, "peer"), { FileInboxExporter(root) }, { hostWifi }, listenPort = 0)
+        val token = DirectPairAuthentication.deviceToken(hostSettings.load().directDeviceId)
+        val phoneWifi = FakeWifiDirectPlatform(
+            join = DirectNetworkLink(null, InetAddress.getLoopbackAddress(), token),
+            peerPort = { host.currentListenPort }
+        )
+        android = WifiDirectTransport(androidSettings, File(root, "phone"), { FileInboxExporter(root) }, { phoneWifi }, listenPort = 0)
+        try {
+            withTimeout(8_000) {
+                host.start()
+                ready.await()
+                android.start()
+                val first = host.state.first { it.pendingPairConfirmation != null }.pendingPairConfirmation!!
+                val second = android.state.first { it.pendingPairConfirmation != null }.pendingPairConfirmation!!
+                assertEquals(first.confirmationCode, second.confirmationCode)
+                host.respondToPairConfirmation(first.requestId, true)
+                hostWifi.firstReply.await()
+                delay(650)
+                assertEquals(1, hostWifi.connections.get())
+                android.respondToPairConfirmation(second.requestId, true)
+                host.state.first { it.connectionState == ConnectionState.Connected }
+                android.state.first { it.connectionState == ConnectionState.Connected }
+                assertEquals(2, phoneWifi.connections.get())
+            }
+        } finally {
+            android.destroy()
+            host.destroy()
             root.deleteRecursively()
         }
     }

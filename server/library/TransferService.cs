@@ -6,6 +6,9 @@ public sealed class TransferService(StateStore store, ServerOptions options, Eve
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly ConcurrentDictionary<string, byte> _activeUploads = new(StringComparer.Ordinal);
+    private long _transferGeneration;
+    private readonly List<TerminalRecord> _terminals = [];
+    private sealed record TerminalRecord(string TransferId, string SenderDeviceId, string ReceiverDeviceId, string EventType, DateTimeOffset EndedAt);
 
     public async Task<TransferResponse> CreateAsync(SessionContext sender, TransferCreateRequest request, CancellationToken cancellationToken)
     {
@@ -24,6 +27,7 @@ public sealed class TransferService(StateStore store, ServerOptions options, Eve
         try
         {
             var old = await store.GetTransferAsync(cancellationToken);
+            var generation = seats.GetTransferGeneration(sender, receiver);
             if (old is not null)
             {
                 await DeleteCoreAsync(old, "transfer.replaced", cancellationToken);
@@ -38,6 +42,8 @@ public sealed class TransferService(StateStore store, ServerOptions options, Eve
                 catch (ProtocolException) { }
                 throw;
             }
+            _transferGeneration = generation;
+            _terminals.RemoveAll(item => item.TransferId == record.TransferId);
             events.PublishMany(new[] { record.SenderDeviceId, record.ReceiverDeviceId }, "transfer.created", new { transferId = record.TransferId, expiresAt = record.ExpiresAt });
             return ToResponse(record);
         }
@@ -46,8 +52,30 @@ public sealed class TransferService(StateStore store, ServerOptions options, Eve
 
     public async Task<TransferResponse> GetForParticipantAsync(SessionContext session, string transferId, CancellationToken cancellationToken)
     {
-        var transfer = await RequireAsync(session, transferId, cancellationToken);
-        return ToResponse(transfer);
+        ValidateTransferId(transferId);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            PruneTerminals();
+            var terminal = _terminals.Find(item => string.Equals(item.TransferId, transferId, StringComparison.OrdinalIgnoreCase));
+            if (terminal is not null)
+            {
+                if (session.DeviceId != terminal.SenderDeviceId && session.DeviceId != terminal.ReceiverDeviceId)
+                    throw ProtocolException.NotFound("TRANSFER_NOT_FOUND");
+                throw new ProtocolException(terminal.EventType switch
+                {
+                    "transfer.completed" => "TRANSFER_COMPLETED",
+                    "transfer.expired" => "TRANSFER_EXPIRED",
+                    "transfer.replaced" => "TRANSFER_REPLACED",
+                    _ => "TRANSFER_DELETED"
+                }, 410);
+            }
+            var transfer = await RequireLockedAsync(transferId, cancellationToken);
+            if (session.DeviceId != transfer.SenderDeviceId && session.DeviceId != transfer.ReceiverDeviceId)
+                throw ProtocolException.Forbidden();
+            return ToResponse(transfer);
+        }
+        finally { _gate.Release(); }
     }
 
     public async Task PutPeerHandshakeAsync(SessionContext session, string transferId, byte[] handshake, CancellationToken cancellationToken)
@@ -181,6 +209,7 @@ public sealed class TransferService(StateStore store, ServerOptions options, Eve
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            PruneTerminals();
             var transfer = await store.GetTransferAsync(cancellationToken);
             if (transfer is not null && transfer.ExpiresAt <= DateTimeOffset.UtcNow)
                 await DeleteCoreAsync(transfer, "transfer.expired", cancellationToken);
@@ -188,10 +217,17 @@ public sealed class TransferService(StateStore store, ServerOptions options, Eve
         finally { _gate.Release(); }
     }
 
-    public async Task DeleteAllAsync(CancellationToken cancellationToken)
+    public Task DeleteAllAsync(CancellationToken cancellationToken) => DeleteVacatedAsync(long.MaxValue, cancellationToken);
+
+    internal async Task DeleteVacatedAsync(long generation, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
-        try { var transfer = await store.GetTransferAsync(cancellationToken); if (transfer is not null) await DeleteCoreAsync(transfer, "transfer.deleted", cancellationToken); }
+        try
+        {
+            if (_transferGeneration > generation) return;
+            var transfer = await store.GetTransferAsync(cancellationToken);
+            if (transfer is not null) await DeleteCoreAsync(transfer, "transfer.deleted", cancellationToken);
+        }
         finally { _gate.Release(); }
     }
 
@@ -321,7 +357,16 @@ public sealed class TransferService(StateStore store, ServerOptions options, Eve
         await DeleteDirectoryAsync(directory, cancellationToken);
         if (Directory.Exists(directory)) throw new ProtocolException("DELETE_FAILED", 500);
         await store.DeleteTransferStateAsync(transfer.TransferId, cancellationToken);
+        PruneTerminals();
+        if (_terminals.Count == 64) _terminals.RemoveAt(0);
+        _terminals.Add(new(transfer.TransferId, transfer.SenderDeviceId, transfer.ReceiverDeviceId, eventType, DateTimeOffset.UtcNow));
         events.PublishMany(new[] { transfer.SenderDeviceId, transfer.ReceiverDeviceId }, eventType, new { transferId = transfer.TransferId });
+    }
+
+    private void PruneTerminals()
+    {
+        var cutoff = DateTimeOffset.UtcNow.AddSeconds(-60);
+        _terminals.RemoveAll(item => item.EndedAt <= cutoff);
     }
 
     private static void TryDeleteFile(string path)

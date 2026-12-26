@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
+using FT.Windows.Core.Transports.WifiDirect;
 
 namespace FT.Windows.Core.Platform;
 
@@ -9,12 +10,12 @@ public static class FirewallAccessService
 {
     public const string HelperArgument = "--configure-firewall";
 
-    public static async Task<bool> EnsureAsync(CancellationToken cancellationToken)
+    public static async Task<bool> EnsureAsync(CancellationToken cancellationToken, bool wifiDirect = false)
     {
         var path = Environment.ProcessPath;
         if (string.IsNullOrWhiteSpace(path)) throw new InvalidOperationException("无法取得当前程序路径。");
         var fullPath = Path.GetFullPath(path);
-        var rule = RuleName(fullPath);
+        var rule = RuleName(fullPath, wifiDirect);
         if (await RuleExistsAsync(rule, cancellationToken)) return true;
         try
         {
@@ -24,7 +25,7 @@ public static class FirewallAccessService
                 Verb = "runas",
                 Arguments = $"{HelperArgument} \"{fullPath}\" \"{rule}\""
             };
-            var process = Process.Start(start);
+            using var process = Process.Start(start);
             if (process is null) return false;
             await process.WaitForExitAsync(cancellationToken);
             return process.ExitCode == 0 && await RuleExistsAsync(rule, cancellationToken);
@@ -46,7 +47,15 @@ public static class FirewallAccessService
             return true;
         }
 
-        using var process = Process.Start(Netsh("add", "rule", $"name={ruleName}", "dir=in", "action=allow", $"program={programPath}", "enable=yes", "profile=private"));
+        var direct = ruleName == RuleName(programPath, wifiDirect: true);
+        var info = Netsh("add", "rule", $"name={ruleName}", "dir=in", "action=allow", $"program={programPath}", "enable=yes",
+            direct ? "profile=any" : "profile=private");
+        if (direct)
+        {
+            info.ArgumentList.Add("protocol=TCP");
+            info.ArgumentList.Add($"localport={DirectProtocol.Port}");
+        }
+        using var process = Process.Start(info);
         process?.WaitForExit();
         exitCode = process?.ExitCode ?? 3;
         return true;
@@ -75,20 +84,19 @@ public static class FirewallAccessService
 
         if (!string.Equals(requestedPath, expectedPath, StringComparison.OrdinalIgnoreCase))
             return false;
-        var expectedRule = RuleName(expectedPath);
-        if (!string.Equals(arguments[2], expectedRule, StringComparison.Ordinal))
+        if (arguments[2] != RuleName(expectedPath) && arguments[2] != RuleName(expectedPath, wifiDirect: true))
             return false;
 
         programPath = expectedPath;
-        ruleName = expectedRule;
+        ruleName = arguments[2];
         return true;
     }
 
-    public static string RuleName(string processPath)
+    public static string RuleName(string processPath, bool wifiDirect = false)
     {
         var normalized = Path.GetFullPath(processPath);
         var suffix = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(normalized)).AsSpan(0, 6));
-        return $"FT Windows Transfer {suffix}";
+        return wifiDirect ? $"FT Wi-Fi Direct {suffix}" : $"FT Windows Transfer {suffix}";
     }
 
     private static async Task<bool> RuleExistsAsync(string rule, CancellationToken cancellationToken)

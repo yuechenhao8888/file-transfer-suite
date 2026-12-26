@@ -1,4 +1,0 @@
-<Solution>
-  <Project Path="library/wifi-direct-windows-library.csproj" />
-  <Project Path="prototype/wifi-direct-windows.csproj" />
-</Solution>

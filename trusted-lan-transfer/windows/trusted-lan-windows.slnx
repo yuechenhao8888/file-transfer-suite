@@ -1,4 +1,0 @@
-<Solution>
-  <Project Path="library/trusted-lan-windows-library.csproj" />
-  <Project Path="prototype/trusted-lan-windows.csproj" />
-</Solution>

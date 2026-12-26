@@ -16,7 +16,7 @@ public sealed class CleanupService(TransferService transfers, SeatManager seats,
             if (enrollmentExpiry is not null && (nextExpiry is null || enrollmentExpiry < nextExpiry)) nextExpiry = enrollmentExpiry;
             var untilExpiry = nextExpiry is null ? TimeSpan.FromMinutes(10) : nextExpiry.Value - DateTimeOffset.UtcNow;
             var delay = untilExpiry <= TimeSpan.Zero ? TimeSpan.FromMilliseconds(100) : TimeSpan.FromMinutes(10) < untilExpiry ? TimeSpan.FromMinutes(10) : untilExpiry;
-            await Task.Delay(delay, stoppingToken);
+            await seats.WaitForCleanupAsync(delay, stoppingToken);
         }
     }
 

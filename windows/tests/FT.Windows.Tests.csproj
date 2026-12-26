@@ -9,6 +9,9 @@
     <NuGetAudit>false</NuGetAudit>
   </PropertyGroup>
   <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App.WPF" />
+    <Compile Include="..\app\Infrastructure\Commands.cs;..\app\Infrastructure\ObservableObject.cs;..\app\Infrastructure\Converters.cs" LinkBase="Infrastructure" />
+    <Compile Include="..\app\ViewModels\SettingsViewModel.cs;..\app\ViewModels\TransferViewModel.cs" LinkBase="ViewModels" />
     <ProjectReference Include="..\core\FT.Windows.Core.csproj" />
   </ItemGroup>
 </Project>
