@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Windows;
 using System.Windows.Data;
+using FT.Windows.Localization;
 
 namespace FT.Windows.Infrastructure;
 
@@ -46,6 +47,15 @@ public sealed class EnumEqualsToVisibilityConverter : IValueConverter
 
     public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) =>
         Binding.DoNothing;
+}
+
+public sealed class WifiDetailsConverter : IMultiValueConverter
+{
+    public object Convert(object[] values, Type targetType, object parameter, CultureInfo culture) =>
+        values is [string gateway, string bssid, bool] ? Loc.Current.NetworkDetails(gateway, bssid) : "";
+
+    public object[] ConvertBack(object value, Type[] targetTypes, object parameter, CultureInfo culture) =>
+        throw new NotSupportedException();
 }
 
 public static class SizeFormatter

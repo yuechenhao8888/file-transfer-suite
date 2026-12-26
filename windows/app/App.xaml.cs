@@ -1,6 +1,8 @@
-using System.Windows;
 using System.Windows.Threading;
+using System.Windows;
 using FT.Windows.Core.Platform;
+using FT.Windows.Core;
+using FT.Windows.Localization;
 
 namespace FT.Windows;
 
@@ -14,13 +16,15 @@ public partial class App : Application
             Shutdown(exitCode);
             return;
         }
+        _ = Loc.Current;
         DispatcherUnhandledException += OnUnhandledException;
         new MainWindow().Show();
     }
 
     private void OnUnhandledException(object sender, DispatcherUnhandledExceptionEventArgs e)
     {
-        MessageBox.Show($"程序遇到异常：\n\n{e.Exception.Message}", "文件传输", MessageBoxButton.OK, MessageBoxImage.Error);
+        var loc = Loc.Current;
+        MessageBox.Show($"{loc.Unexpected}\n\n{loc.Describe(Notice.FromError(e.Exception))}", loc.AppName, MessageBoxButton.OK, MessageBoxImage.Error);
         e.Handled = true;
         Shutdown(1);
     }

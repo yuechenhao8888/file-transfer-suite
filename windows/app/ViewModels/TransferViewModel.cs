@@ -1,11 +1,13 @@
 using System.Collections.ObjectModel;
 using System.IO;
-using System.Windows;
 using System.Windows.Input;
+using System.Windows;
 using FT.Windows.Core.Platform;
 using FT.Windows.Core.Storage;
 using FT.Windows.Core.Transports;
+using FT.Windows.Core;
 using FT.Windows.Infrastructure;
+using FT.Windows.Localization;
 
 namespace FT.Windows.ViewModels;
 
@@ -30,7 +32,7 @@ public sealed class TransferQueueItemViewModel : ObservableObject
     public string RelativeKey { get; }
     public string Type { get; }
     public long Size { get; }
-    public string SizeText => Type == "directory" ? "文件夹" : SizeFormatter.FormatBytes(Size);
+    public string SizeText => SizeFormatter.FormatBytes(Size);
 
     public string LocationPath
     {
@@ -41,11 +43,7 @@ public sealed class TransferQueueItemViewModel : ObservableObject
     public TransferItemState State
     {
         get => _state;
-        set
-        {
-            if (SetProperty(ref _state, value))
-                OnPropertyChanged(nameof(StateText));
-        }
+        set => SetProperty(ref _state, value);
     }
 
     public bool CanReveal
@@ -53,16 +51,6 @@ public sealed class TransferQueueItemViewModel : ObservableObject
         get => _canReveal;
         set => SetProperty(ref _canReveal, value);
     }
-
-    public string StateText => State switch
-    {
-        TransferItemState.Pending => "待发送",
-        TransferItemState.Active => "传输中",
-        TransferItemState.Completed => "已完成",
-        TransferItemState.Cancelled => "已取消",
-        TransferItemState.Failed => "失败",
-        _ => ""
-    };
 }
 
 public sealed class ReceivedTextItemViewModel(string text, DateTimeOffset receivedAt, string senderName)
@@ -76,7 +64,6 @@ public sealed class ReceivedTextItemViewModel(string text, DateTimeOffset receiv
 public sealed class TransferViewModel : ObservableObject
 {
     private readonly ITransferTransport _transport;
-    private readonly UnifiedSettingsStore _settingsStore;
     private readonly List<string> _queuedPaths = [];
     private CancellationTokenSource? _sendCts;
     private DateTimeOffset _progressStartTime;
@@ -85,20 +72,19 @@ public sealed class TransferViewModel : ObservableObject
     private double _smoothedSpeed;
 
     private ConnectionState _connectionState = ConnectionState.Disconnected;
-    private string _statusDetail = "正在初始化…";
+    private Notice _statusDetail;
     private PeerInfo? _peer;
     private double _progressPercent;
-    private string _progressStage = "";
+    private Notice _progressStage;
     private string _speedText = "";
     private string _progressBytesText = "";
     private string _messageText = "";
     private bool _isTransferring;
-    private string _feedbackMessage = "";
+    private Func<Loc, string>? _feedback;
 
     public TransferViewModel(ITransferTransport transport, UnifiedSettingsStore settingsStore)
     {
         _transport = transport;
-        _settingsStore = settingsStore;
         var settings = settingsStore.Load();
         LocalDeviceName = settings.DeviceName;
         InboxPath = settings.InboxPath;
@@ -124,18 +110,22 @@ public sealed class TransferViewModel : ObservableObject
         {
             if (string.IsNullOrEmpty(text)) return;
             Clipboard.SetText(text);
-            FeedbackMessage = "已复制到剪贴板";
+            SetFeedback(loc => loc.Clipboard);
         });
     }
 
     public TransferMode Mode => _transport.Mode;
-    public string ModeTitle => Mode switch
+    public string ModeTitle => Loc.Current.ModeName(Mode);
+    public string LocalDeviceLabel => Loc.Current.Pick($"本机：{LocalDeviceName}", $"This device: {LocalDeviceName}");
+
+    public void RefreshLanguage()
     {
-        TransferMode.Server => "服务器传输",
-        TransferMode.TrustedLan => "可信局域网",
-        TransferMode.WifiDirect => "Wi-Fi Direct",
-        _ => "文件传输"
-    };
+        OnPropertyChanged(nameof(ModeTitle));
+        OnPropertyChanged(nameof(LocalDeviceLabel));
+        OnPropertyChanged(nameof(UnifiedStatusText));
+        OnPropertyChanged(nameof(StatusDetail));
+        OnPropertyChanged(nameof(BottomStatusText));
+    }
 
     public string LocalDeviceName { get; }
     public string InboxPath { get; }
@@ -169,16 +159,7 @@ public sealed class TransferViewModel : ObservableObject
 
     public bool ShowErrorDetail => ConnectionState == ConnectionState.Error && !string.IsNullOrWhiteSpace(StatusDetail);
 
-    public string UnifiedStatusText => ConnectionState switch
-    {
-        ConnectionState.Connected => _peer is null ? "已连接" : $"已连接 · {_peer.DeviceName}",
-        ConnectionState.Transferring => _peer is null ? "传输中" : $"传输中 · {_peer.DeviceName}",
-        ConnectionState.WaitingForPeer => "等待对端",
-        ConnectionState.Connecting => "连接中",
-        ConnectionState.AwaitingPairConfirmation => "等待确认",
-        ConnectionState.Error => "未就绪",
-        _ => "已断开"
-    };
+    public string UnifiedStatusText => Loc.Current.Connection(ConnectionState, _peer?.DeviceName);
 
     public bool IsConnectedOrBusy => ConnectionState is ConnectionState.Connected or ConnectionState.Transferring;
     public bool CanEditQueue => !IsTransferring;
@@ -187,20 +168,10 @@ public sealed class TransferViewModel : ObservableObject
     public bool HasItems => Items.Count > 0;
     public bool HasReceivedTexts => ReceivedTexts.Count > 0;
 
-    public string BottomStatusText =>
-        IsTransferring
-            ? ProgressStage
-            : !string.IsNullOrWhiteSpace(FeedbackMessage) ? FeedbackMessage : ProgressStage;
+    public string BottomStatusText => !IsTransferring && _feedback is not null
+        ? _feedback(Loc.Current) : Loc.Current.Describe(_progressStage);
 
-    public string StatusDetail
-    {
-        get => _statusDetail;
-        private set
-        {
-            if (SetProperty(ref _statusDetail, value))
-                OnPropertyChanged(nameof(ShowErrorDetail));
-        }
-    }
+    public string StatusDetail => Loc.Current.Describe(_statusDetail);
 
     public double ProgressPercent
     {
@@ -208,15 +179,7 @@ public sealed class TransferViewModel : ObservableObject
         private set => SetProperty(ref _progressPercent, value);
     }
 
-    public string ProgressStage
-    {
-        get => _progressStage;
-        private set
-        {
-            if (SetProperty(ref _progressStage, value))
-                OnPropertyChanged(nameof(BottomStatusText));
-        }
-    }
+    private void SetProgressStage(Notice value) => SetProperty(ref _progressStage, value, nameof(BottomStatusText));
 
     public string SpeedText
     {
@@ -259,15 +222,7 @@ public sealed class TransferViewModel : ObservableObject
         }
     }
 
-    public string FeedbackMessage
-    {
-        get => _feedbackMessage;
-        private set
-        {
-            if (SetProperty(ref _feedbackMessage, value))
-                OnPropertyChanged(nameof(BottomStatusText));
-        }
-    }
+    private void SetFeedback(Func<Loc, string>? value) => SetProperty(ref _feedback, value, nameof(BottomStatusText));
 
     public void AddPaths(IEnumerable<string> paths)
     {
@@ -295,7 +250,7 @@ public sealed class TransferViewModel : ObservableObject
         }
         if (added > 0)
         {
-            FeedbackMessage = $"已添加 {added} 个项目";
+            SetFeedback(loc => loc.Added(added));
             OnPropertyChanged(nameof(HasItems));
             OnPropertyChanged(nameof(CanSend));
             CommandManager.InvalidateRequerySuggested();
@@ -310,8 +265,8 @@ public sealed class TransferViewModel : ObservableObject
         ProgressPercent = 0;
         SpeedText = "";
         ProgressBytesText = "";
-        ProgressStage = "";
-        FeedbackMessage = "";
+        SetProgressStage(default);
+        SetFeedback(null);
         OnPropertyChanged(nameof(HasItems));
         OnPropertyChanged(nameof(CanSend));
         CommandManager.InvalidateRequerySuggested();
@@ -339,16 +294,17 @@ public sealed class TransferViewModel : ObservableObject
         try
         {
             await _transport.SendFilesAsync(paths, _sendCts.Token);
-            FeedbackMessage = "发送成功";
+            SetFeedback(loc => loc.Describe(NoticeCode.Sent));
             _queuedPaths.Clear();
         }
         catch (OperationCanceledException)
         {
-            FeedbackMessage = "已取消发送";
+            SetFeedback(loc => loc.Describe(NoticeCode.SendCancelled));
         }
         catch (Exception exception)
         {
-            FeedbackMessage = exception.Message;
+            var error = Notice.FromError(exception);
+            SetFeedback(loc => loc.Describe(error));
         }
         finally
         {
@@ -365,11 +321,12 @@ public sealed class TransferViewModel : ObservableObject
         {
             await _transport.SendTextAsync(text, CancellationToken.None);
             if (string.Equals(MessageText, text, StringComparison.Ordinal)) MessageText = "";
-            FeedbackMessage = "文字已发送";
+            SetFeedback(loc => loc.TextSent);
         }
         catch (Exception exception)
         {
-            FeedbackMessage = exception.Message;
+            var error = Notice.FromError(exception);
+            SetFeedback(loc => loc.Describe(error));
         }
     }
 
@@ -379,10 +336,11 @@ public sealed class TransferViewModel : ObservableObject
         await _transport.CancelCurrentTransferAsync();
     }
 
-    private void OnConnectionStateChanged(ConnectionState state, string detail) => RunOnUi(() =>
+    private void OnConnectionStateChanged(ConnectionState state, Notice detail) => RunOnUi(() =>
     {
         ConnectionState = state;
-        StatusDetail = detail;
+        if (SetProperty(ref _statusDetail, detail, nameof(StatusDetail)))
+            OnPropertyChanged(nameof(ShowErrorDetail));
         IsTransferring = state == ConnectionState.Transferring;
     });
 
@@ -395,7 +353,7 @@ public sealed class TransferViewModel : ObservableObject
 
     private void OnProgressChanged(TransferProgress progress) => RunOnUi(() =>
     {
-        ProgressStage = progress.Stage;
+        SetProgressStage(progress.Stage);
         ProgressPercent = progress.TotalBytes <= 0 ? 100 : Math.Clamp(progress.CompletedBytes * 100.0 / progress.TotalBytes, 0, 100);
         ProgressBytesText = $"{SizeFormatter.FormatBytes(progress.CompletedBytes)} / {SizeFormatter.FormatBytes(progress.TotalBytes)}";
 
@@ -425,6 +383,7 @@ public sealed class TransferViewModel : ObservableObject
     private void OnTransferStarted(TransferDirection direction, string transferId, IReadOnlyList<TransferItemInfo> entries) => RunOnUi(() =>
     {
         ResetSpeedTracker();
+        SetProgressStage(direction == TransferDirection.Send ? NoticeCode.Sending : NoticeCode.Receiving);
         IsTransferring = true;
         if (direction == TransferDirection.Receive)
         {
@@ -447,9 +406,9 @@ public sealed class TransferViewModel : ObservableObject
     private void OnTransferCompleted(TransferCompletedEvent completed) => RunOnUi(() =>
     {
         IsTransferring = false;
-        FeedbackMessage = completed.Message;
-        ProgressStage = completed.Message;
-        var targetState = completed.Succeeded ? TransferItemState.Completed : (completed.Message.Contains("取消") ? TransferItemState.Cancelled : TransferItemState.Failed);
+        SetFeedback(null);
+        SetProgressStage(completed.Message);
+        var targetState = completed.State;
 
         if (completed.Direction == TransferDirection.Receive)
         {
@@ -477,7 +436,8 @@ public sealed class TransferViewModel : ObservableObject
     {
         ReceivedTexts.Insert(0, new ReceivedTextItemViewModel(received.Text, received.ReceivedAt, received.SenderName));
         OnPropertyChanged(nameof(HasReceivedTexts));
-        FeedbackMessage = $"收到来自 {received.SenderName} 的文字";
+        var sender = received.SenderName;
+        SetFeedback(loc => loc.TextFrom(sender));
     });
 
     private void ResetSpeedTracker()

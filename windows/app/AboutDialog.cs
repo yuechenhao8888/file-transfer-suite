@@ -1,18 +1,17 @@
 using System.Diagnostics;
 using System.Runtime.InteropServices;
-using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using System.Windows;
+using FT.Windows.Localization;
 
 namespace FT.Windows;
 
 // 通用「关于本软件」WPF 模态弹窗，遵循 TTT Lab 统一界面范式
 public sealed class AboutDialog : Window
 {
-    public const string DefaultDialogTitle = "关于本软件";
-    public const string DefaultLicensesTitle = "开源许可证";
     public const string DefaultAppsUrl = "https://apps.tttlab.com";
     public const string DefaultWebUrl = "https://www.tttlab.com";
     public const string DefaultEmail = "contact@tttlab.com";
@@ -52,7 +51,7 @@ public sealed class AboutDialog : Window
         var footerBrush = FreezeBrush(Color.FromRgb(0x88, 0x96, 0x9F));
         var dividerBrush = FreezeBrush(Color.FromRgb(0xE6, 0xEC, 0xF5));
 
-        Title = DefaultDialogTitle;
+        Title = Loc.Current.AboutTitle;
         FontFamily = new FontFamily("Microsoft YaHei UI");
         FontSize = 13;
         Foreground = inkBrush;
@@ -110,6 +109,7 @@ public sealed class AboutDialog : Window
             FontSize = 13,
             Foreground = mutedBrush,
             TextWrapping = TextWrapping.Wrap,
+            MinHeight = 38,
             LineHeight = 19
         });
 
@@ -126,17 +126,17 @@ public sealed class AboutDialog : Window
         string cleanAppsUrl = (appsUrl ?? "").Trim();
         string cleanWebUrl = (webUrl ?? "").Trim();
 
-        AddGridItem(infoGrid, MakeInfoLabel("软件发布", labelBrush, 0), 0, 0);
+        AddGridItem(infoGrid, MakeInfoLabel(Loc.Current.Releases, labelBrush, 0), 0, 0);
         var appsBtn = MakeLinkButton($"{DisplayUrl(cleanAppsUrl)} ↗", cleanAppsUrl, accentSoftBrush, accentPressedBrush, 0);
         Grid.SetColumnSpan(appsBtn, 2);
         AddGridItem(infoGrid, appsBtn, 0, 1);
 
-        AddGridItem(infoGrid, MakeInfoLabel("在线工具", labelBrush, 8), 1, 0);
+        AddGridItem(infoGrid, MakeInfoLabel(Loc.Current.Website, labelBrush, 8), 1, 0);
         var webBtn = MakeLinkButton($"{DisplayUrl(cleanWebUrl)} ↗", cleanWebUrl, accentSoftBrush, accentPressedBrush, 8);
         Grid.SetColumnSpan(webBtn, 2);
         AddGridItem(infoGrid, webBtn, 1, 1);
 
-        AddGridItem(infoGrid, MakeInfoLabel("联系邮箱", labelBrush, 8), 2, 0);
+        AddGridItem(infoGrid, MakeInfoLabel(Loc.Current.Email, labelBrush, 8), 2, 0);
         var emailBox = new TextBox
         {
             Text = this.email,
@@ -169,7 +169,7 @@ public sealed class AboutDialog : Window
         var footer = new DockPanel();
         if (onLicenses != null)
         {
-            var licBtn = MakeFooterLinkButton(DefaultLicensesTitle, mutedBrush, accentSoftBrush);
+            var licBtn = MakeFooterLinkButton(Loc.Current.Licenses, mutedBrush, accentSoftBrush);
             DockPanel.SetDock(licBtn, Dock.Right);
             licBtn.Click += (_, _) => this.onLicenses?.Invoke(this);
             footer.Children.Add(licBtn);
@@ -246,7 +246,7 @@ public sealed class AboutDialog : Window
         };
         var window = new Window
         {
-            Title = DefaultLicensesTitle,
+            Title = Loc.Current.Licenses,
             Icon = owner.Icon,
             Owner = owner,
             FontFamily = new FontFamily("Microsoft YaHei UI"),
@@ -376,13 +376,14 @@ public sealed class AboutDialog : Window
 
         return new Button
         {
-            Content = "复制",
+            Content = Loc.Current.Copy,
             Background = normalBg,
             Foreground = normalFg,
             BorderBrush = normalBorder,
             BorderThickness = new Thickness(1),
             FontSize = 12,
             FontWeight = FontWeights.Medium,
+            Width = 72,
             Height = 26,
             MinHeight = 26,
             Padding = new Thickness(10, 0, 10, 0),
@@ -479,7 +480,7 @@ public sealed class AboutDialog : Window
     {
         if (!TryCopyText(email))
             return;
-        copyButton.Content = "已复制";
+        copyButton.Content = Loc.Current.Copied;
         copyButton.Tag = "Copied";
         copyTimer.Stop();
         copyTimer.Start();
@@ -513,7 +514,7 @@ public sealed class AboutDialog : Window
     private void ResetCopyState(object? sender, EventArgs e)
     {
         copyTimer.Stop();
-        copyButton.Content = "复制";
+        copyButton.Content = Loc.Current.Copy;
         copyButton.Tag = null;
     }
 

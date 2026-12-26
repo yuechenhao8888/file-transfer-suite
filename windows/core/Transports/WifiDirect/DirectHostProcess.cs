@@ -48,7 +48,7 @@ internal sealed class DirectHostProcess : IAsyncDisposable
     {
         if (_process is not null) throw new InvalidOperationException("临时网络已经启动。");
         var executable = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
-        if (!File.Exists(executable)) throw new TransportException("Windows PowerShell 不可用，无法创建 Wi-Fi Direct 网络。");
+        if (!File.Exists(executable)) throw new TransportException(NoticeCode.MissingPowershell);
         var start = new ProcessStartInfo(executable)
         {
             UseShellExecute = false,
@@ -68,7 +68,7 @@ internal sealed class DirectHostProcess : IAsyncDisposable
         start.ArgumentList.Add("Bypass");
         start.ArgumentList.Add("-EncodedCommand");
         start.ArgumentList.Add(Convert.ToBase64String(Encoding.Unicode.GetBytes(HostScript)));
-        var process = Process.Start(start) ?? throw new TransportException("无法启动 Wi-Fi Direct 系统进程。");
+        var process = Process.Start(start) ?? throw new TransportException(NoticeCode.HostFailed);
         _process = process;
         try
         {
@@ -79,8 +79,8 @@ internal sealed class DirectHostProcess : IAsyncDisposable
             var response = await process.StandardOutput.ReadLineAsync(timeout.Token);
             if (response != "STARTED")
             {
-                var error = response?.StartsWith("ERROR:", StringComparison.Ordinal) == true ? response[6..] : "系统进程未返回启动状态。";
-                throw new TransportException($"无法创建 Wi-Fi Direct 网络：{error}");
+                if (response?.StartsWith("ERROR:", StringComparison.Ordinal) != true) throw new TransportException(NoticeCode.NoHostStatus);
+                throw new TransportException(new Notice(NoticeCode.CreateFailed, response[6..]));
             }
         }
         catch

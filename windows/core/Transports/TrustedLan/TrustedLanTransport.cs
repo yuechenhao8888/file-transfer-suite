@@ -51,12 +51,12 @@ public sealed class TrustedLanTransport(
 
     public TransferMode Mode => TransferMode.TrustedLan;
     public ConnectionState State { get; private set; } = ConnectionState.Disconnected;
-    public string StatusDetail { get; private set; } = "未启动";
+    public Notice StatusDetail { get; private set; } = NoticeCode.NotStarted;
     public PeerInfo? ConnectedPeer => _pair is { } p ? new PeerInfo(p.PeerDeviceId, p.PeerName, CryptoCodec.FormatShortFingerprint(CryptoCodec.PublicKeyFingerprint(p.PeerPublicKey))) : null;
     public bool IsTransferring => _incoming is not null || _outgoingCts is not null;
     public ushort ListenPort => _listenPort;
 
-    public event Action<ConnectionState, string>? ConnectionStateChanged;
+    public event Action<ConnectionState, Notice>? ConnectionStateChanged;
     public event Action<PeerInfo?>? PeerChanged;
     public event Action<TransferProgress>? ProgressChanged;
     public event Action<TransferDirection, string, IReadOnlyList<TransferItemInfo>>? TransferStarted;
@@ -105,7 +105,7 @@ public sealed class TrustedLanTransport(
             CancelPendingConfirmations();
             await CancelCurrentTransferAsync();
             await StopNetworkAsync();
-            SetState(ConnectionState.Disconnected, "已停止局域网传输");
+            SetState(ConnectionState.Disconnected, NoticeCode.LanStopped);
         }
         finally { _networkGate.Release(); }
     }
@@ -119,21 +119,21 @@ public sealed class TrustedLanTransport(
 
     public async Task SendTextAsync(string text, CancellationToken cancellationToken)
     {
-        var pair = _pair ?? throw new TransportException("尚未连接另一台局域网设备。");
+        var pair = _pair ?? throw new TransportException(NoticeCode.NoLanPeer);
         var plan = FilePlanner.BuildText(text);
         var crc = Crc32.Compute(plan.MessageBytes!);
         using var client = await LanProtocol.ConnectAsync(pair.PeerIp, pair.PeerPort, cancellationToken);
         await using var stream = client.GetStream();
         await LanProtocol.WriteJsonAsync(stream, LanFrameType.Text, new LanTextMessage(pair.PairId, pair.SessionToken, text, crc), cancellationToken);
         var reply = await ReadReplyAsync(stream, cancellationToken);
-        if (!reply.Accepted) throw new TransportException("对端拒绝或未能验证文字消息。");
+        if (!reply.Accepted) throw new TransportException(NoticeCode.LanTextRejected);
     }
 
     public async Task SendFilesAsync(IReadOnlyList<string> selectedPaths, CancellationToken cancellationToken)
     {
-        var pair = _pair ?? throw new TransportException("尚未连接另一台局域网设备。");
+        var pair = _pair ?? throw new TransportException(NoticeCode.NoLanPeer);
         if (_outgoingCts is not null || _incoming is not null)
-            throw new TransportException("当前已有传输任务正在进行。");
+            throw new TransportException(NoticeCode.Busy);
 
         var plan = FilePlanner.BuildFiles(selectedPaths, Mode);
         var transferId = Guid.NewGuid().ToString("N");
@@ -146,21 +146,21 @@ public sealed class TrustedLanTransport(
         _outgoingCts = linked;
         _outgoingTransferId = transferId;
         var completedOk = false;
-        var completionMessage = "发送失败";
+        Notice completionMessage = NoticeCode.SendFailed;
         try
         {
-            SetState(ConnectionState.Transferring, "正在发送文件…");
+            SetState(ConnectionState.Transferring, NoticeCode.SendingFiles);
             TransferStarted?.Invoke(TransferDirection.Send, transferId, items);
             using var client = await LanProtocol.ConnectAsync(pair.PeerIp, pair.PeerPort, linked.Token);
             _activeTransferSockets[transferId] = client;
             await using var stream = client.GetStream();
             await LanProtocol.WriteJsonAsync(stream, LanFrameType.TransferOffer, new LanTransferOffer(pair.PairId, pair.SessionToken, transferId, plan.Manifest), linked.Token);
             var offerReply = await ReadReplyAsync(stream, linked.Token);
-            if (!offerReply.Accepted) throw new TransportException($"对端当前无法接收文件（{offerReply.Error ?? "BUSY"}）。");
+            if (!offerReply.Accepted) throw new TransportException(new Notice(NoticeCode.LanFilesRejected, offerReply.Error ?? "BUSY"));
 
             long completedBytes = 0;
             var completedChunks = 0;
-            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, "正在发送…", 0, plan.Manifest.TotalBytes, 0, plan.Manifest.TotalChunks));
+            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, NoticeCode.Sending, 0, plan.Manifest.TotalBytes, 0, plan.Manifest.TotalChunks));
             foreach (var file in plan.Files)
             {
                 var crc = new Crc32();
@@ -173,26 +173,26 @@ public sealed class TrustedLanTransport(
                     await LanProtocol.WriteChunkAsync(stream, chunk.Index, buffer, linked.Token);
                     completedBytes += buffer.Length;
                     completedChunks++;
-                    ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, "正在发送…", completedBytes, plan.Manifest.TotalBytes, completedChunks, plan.Manifest.TotalChunks));
+                    ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, NoticeCode.Sending, completedBytes, plan.Manifest.TotalBytes, completedChunks, plan.Manifest.TotalChunks));
                 }
                 FilePlanner.VerifySourceUnchanged(input, file.Entry.Size);
                 await LanProtocol.WriteJsonAsync(stream, LanFrameType.FileComplete, new LanFileComplete(transferId, file.Entry.Path, crc.GetCurrent()), linked.Token);
             }
             await LanProtocol.WriteJsonAsync(stream, LanFrameType.TransferComplete, new LanTransferComplete(pair.PairId, pair.SessionToken, transferId), linked.Token);
             var completeReply = await ReadReplyAsync(stream, linked.Token);
-            if (!completeReply.Accepted) throw new TransportException("对端 CRC32 完整性校验失败。");
+            if (!completeReply.Accepted) throw new TransportException(NoticeCode.PeerCrcFailed);
             completedOk = true;
-            completionMessage = "发送完成";
+            completionMessage = NoticeCode.Sent;
             ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, completionMessage, plan.Manifest.TotalBytes, plan.Manifest.TotalBytes, plan.Manifest.TotalChunks, plan.Manifest.TotalChunks));
         }
         catch (OperationCanceledException)
         {
-            completionMessage = "发送已取消";
+            completionMessage = NoticeCode.SendCancelled;
             throw;
         }
         catch (Exception exception)
         {
-            completionMessage = exception.Message;
+            completionMessage = Notice.FromError(exception);
             throw;
         }
         finally
@@ -221,7 +221,7 @@ public sealed class TrustedLanTransport(
         {
             if (_activeTransferSockets.TryGetValue(incoming.TransferId, out var socket))
                 socket.Dispose();
-            await AbortIncomingAsync(incoming.TransferId, "接收已取消");
+            await AbortIncomingAsync(incoming.TransferId, NoticeCode.ReceiveCancelled);
         }
     }
 
@@ -241,13 +241,13 @@ public sealed class TrustedLanTransport(
         cancellationToken.ThrowIfCancellationRequested();
         if (current is null)
         {
-            SetState(ConnectionState.Error, "当前未连接 Wi-Fi");
+            SetState(ConnectionState.Error, NoticeCode.NoWifi);
             return;
         }
         var settings = settingsStore.Load();
         if (settings.TrustedNetworks.All(item => !string.Equals(item.Key, current.Key, StringComparison.Ordinal)))
         {
-            SetState(ConnectionState.Error, $"当前 Wi-Fi 尚未加入可信列表：{current.DisplayName}");
+            SetState(ConnectionState.Error, new Notice(NoticeCode.UntrustedWifi, current.DisplayName));
             return;
         }
         await StartNetworkAsync(current, cancellationToken);
@@ -257,7 +257,7 @@ public sealed class TrustedLanTransport(
     {
         if (!_options.SkipFirewallCheck && !await FirewallAccessService.EnsureAsync(cancellationToken))
         {
-            SetState(ConnectionState.Error, "Windows 防火墙未允许本软件访问专用网络");
+            SetState(ConnectionState.Error, NoticeCode.FirewallPrivate);
             return;
         }
 
@@ -291,7 +291,7 @@ public sealed class TrustedLanTransport(
         _discoveryId = discoveryId;
         _acceptTask = AcceptLoopAsync(listener, networkCts.Token);
         _heartbeatTask = HeartbeatLoopAsync(networkCts.Token);
-        SetState(ConnectionState.WaitingForPeer, wifi is null ? "局域网已就绪，正在发现设备…" : $"已连接可信 Wi-Fi：{wifi.DisplayName}，正在发现设备…");
+        SetState(ConnectionState.WaitingForPeer, wifi is null ? NoticeCode.Discovering : new Notice(NoticeCode.DiscoveringOn, wifi.DisplayName));
     }
 
     private async Task StopNetworkAsync()
@@ -336,7 +336,7 @@ public sealed class TrustedLanTransport(
         _listener = null;
         _discoveryId = null;
         _activeWifi = null;
-        await ReleasePairAsync("已断开");
+        await ReleasePairAsync(NoticeCode.DisconnectedLan);
     }
 
     private async Task AcceptLoopAsync(TcpListener listener, CancellationToken cancellationToken)
@@ -416,7 +416,7 @@ public sealed class TrustedLanTransport(
         finally
         {
             if (activeTransferId is not null) _activeTransferSockets.TryRemove(activeTransferId, out _);
-            if (activeTransferId is not null && !transferFinished) await AbortIncomingAsync(activeTransferId, "接收已中断");
+            if (activeTransferId is not null && !transferFinished) await AbortIncomingAsync(activeTransferId, NoticeCode.ReceiveInterrupted);
             _clients.TryRemove(client, out _);
             client.Dispose();
         }
@@ -655,7 +655,7 @@ public sealed class TrustedLanTransport(
             code,
             DateTimeOffset.Now + _options.PairConfirmationTimeout);
 
-        SetState(ConnectionState.AwaitingPairConfirmation, $"等待确认陌生设备：{peerDeviceName}");
+        SetState(ConnectionState.AwaitingPairConfirmation, new Notice(NoticeCode.ConfirmNew, peerDeviceName));
         PairConfirmationRequired?.Invoke(request);
 
         try
@@ -703,7 +703,7 @@ public sealed class TrustedLanTransport(
                 current.TrustedLanPeers.Add(new TrustedLanPeer(session.PeerDeviceId, session.PeerName, pubB64, addedAt, DateTimeOffset.Now));
             });
             PeerChanged?.Invoke(ConnectedPeer);
-            SetState(ConnectionState.Connected, $"已连接：{session.PeerName}");
+            SetState(ConnectionState.Connected, new Notice(NoticeCode.LanConnected, session.PeerName));
         }
         finally
         {
@@ -716,7 +716,7 @@ public sealed class TrustedLanTransport(
         if (MatchesPair(control.PairId, control.SessionToken, remoteIp) &&
             string.Equals(control.DeviceId, _pair!.PeerDeviceId, StringComparison.OrdinalIgnoreCase))
         {
-            await ReleasePairAsync("对端已断开连接");
+            await ReleasePairAsync(NoticeCode.PeerDisconnected);
         }
     }
 
@@ -751,9 +751,9 @@ public sealed class TrustedLanTransport(
                 .ToArray();
             _incoming = new ReceiveContext(offer.TransferId, offer.Manifest, sink, items);
             sink = null;
-            SetState(ConnectionState.Transferring, "正在接收文件…");
+            SetState(ConnectionState.Transferring, NoticeCode.ReceivingFiles);
             TransferStarted?.Invoke(TransferDirection.Receive, offer.TransferId, items);
-            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, "正在接收…", 0, offer.Manifest.TotalBytes, 0, offer.Manifest.TotalChunks));
+            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, NoticeCode.Receiving, 0, offer.Manifest.TotalBytes, 0, offer.Manifest.TotalChunks));
             return true;
         }
         catch
@@ -786,7 +786,7 @@ public sealed class TrustedLanTransport(
             context.Completed[index] = true;
             context.NextChunkIndex++;
             context.CompletedBytes += data.Length;
-            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, "正在接收…", context.CompletedBytes, context.Manifest.TotalBytes, context.CompletedCount, context.Manifest.TotalChunks));
+            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, NoticeCode.Receiving, context.CompletedBytes, context.Manifest.TotalBytes, context.CompletedCount, context.Manifest.TotalChunks));
             return true;
         }
         finally
@@ -825,7 +825,7 @@ public sealed class TrustedLanTransport(
 
         await context.Gate.WaitAsync(cancellationToken);
         var ok = false;
-        var message = "文件 CRC32 完整性校验失败";
+        Notice message = NoticeCode.CrcFailed;
         var finalized = (IReadOnlyList<FinalizedItem>)[];
         try
         {
@@ -834,7 +834,7 @@ public sealed class TrustedLanTransport(
             {
                 finalized = context.Sink.FinalizeToInbox(context.Manifest.TopLevel);
                 ok = true;
-                message = "接收完成";
+                message = NoticeCode.Received;
                 ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, message, context.Manifest.TotalBytes, context.Manifest.TotalBytes, context.Manifest.TotalChunks, context.Manifest.TotalChunks));
             }
             else
@@ -845,7 +845,7 @@ public sealed class TrustedLanTransport(
         }
         catch (Exception exception)
         {
-            message = exception.Message;
+            message = Notice.FromError(exception);
             return false;
         }
         finally
@@ -858,7 +858,7 @@ public sealed class TrustedLanTransport(
         }
     }
 
-    private async Task AbortIncomingAsync(string transferId, string reason)
+    private async Task AbortIncomingAsync(string transferId, Notice reason)
     {
         await _stateGate.WaitAsync();
         ReceiveContext? context;
@@ -892,13 +892,13 @@ public sealed class TrustedLanTransport(
             {
                 await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
                 if (_pair is not null && DateTimeOffset.UtcNow - _lastPeerHeartbeat > TimeSpan.FromSeconds(5))
-                    await ReleasePairAsync("对端连接已断开，正在重新发现…");
+                    await ReleasePairAsync(NoticeCode.SearchingAgain);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { break; }
         }
     }
 
-    private async Task ReleasePairAsync(string detail)
+    private async Task ReleasePairAsync(Notice detail)
     {
         await _stateGate.WaitAsync();
         var hadPair = _pair is not null;
@@ -912,7 +912,7 @@ public sealed class TrustedLanTransport(
             await incoming.Gate.WaitAsync();
             try { incoming.Sink.Abort(); }
             finally { incoming.Gate.Release(); incoming.Dispose(); }
-            TransferCompleted?.Invoke(new TransferCompletedEvent(TransferDirection.Receive, incoming.TransferId, false, "连接已断开", [], incoming.Items));
+            TransferCompleted?.Invoke(new TransferCompletedEvent(TransferDirection.Receive, incoming.TransferId, false, NoticeCode.Lost, [], incoming.Items));
         }
 
         if (hadPair) PeerChanged?.Invoke(null);
@@ -922,8 +922,8 @@ public sealed class TrustedLanTransport(
     private void UpdateConnectedState()
     {
         if (!_started) return;
-        if (_pair is { } p) SetState(ConnectionState.Connected, $"已连接：{p.PeerName}");
-        else if (_listener is not null) SetState(ConnectionState.WaitingForPeer, "正在发现局域网设备…");
+        if (_pair is { } p) SetState(ConnectionState.Connected, new Notice(NoticeCode.LanConnected, p.PeerName));
+        else if (_listener is not null) SetState(ConnectionState.WaitingForPeer, NoticeCode.SearchingLan);
     }
 
     private bool MatchesPair(string pairId, string sessionToken, string remoteIp) =>
@@ -981,7 +981,7 @@ public sealed class TrustedLanTransport(
         catch (OperationCanceledException) when (change.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            if (!change.IsCancellationRequested) SetState(ConnectionState.Error, exception.Message);
+            if (!change.IsCancellationRequested) SetState(ConnectionState.Error, Notice.FromError(exception));
         }
         finally
         {
@@ -999,11 +999,11 @@ public sealed class TrustedLanTransport(
     private static async Task<LanProtocolReply> ReadReplyAsync(Stream stream, CancellationToken cancellationToken)
     {
         var frame = await LanProtocol.ReadFrameAsync(stream, cancellationToken);
-        if (frame.Type != LanFrameType.Reply) throw new TransportException("对端返回了无效响应。");
+        if (frame.Type != LanFrameType.Reply) throw new TransportException(NoticeCode.InvalidReply);
         return LanProtocol.Deserialize<LanProtocolReply>(frame.Payload);
     }
 
-    private void SetState(ConnectionState state, string detail)
+    private void SetState(ConnectionState state, Notice detail)
     {
         State = state;
         StatusDetail = detail;

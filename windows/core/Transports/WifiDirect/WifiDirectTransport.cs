@@ -39,11 +39,11 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
 
     public TransferMode Mode => TransferMode.WifiDirect;
     public ConnectionState State { get; private set; } = ConnectionState.Disconnected;
-    public string StatusDetail { get; private set; } = "未启动";
+    public Notice StatusDetail { get; private set; } = NoticeCode.NotStarted;
     public PeerInfo? ConnectedPeer => _pair is { } p ? new PeerInfo(p.PeerDeviceId, p.PeerName) : null;
     public bool IsTransferring => _incoming is not null || Volatile.Read(ref _outgoing) != 0;
 
-    public event Action<ConnectionState, string>? ConnectionStateChanged;
+    public event Action<ConnectionState, Notice>? ConnectionStateChanged;
     public event Action<PeerInfo?>? PeerChanged;
     public event Action<TransferProgress>? ProgressChanged;
     public event Action<TransferDirection, string, IReadOnlyList<TransferItemInfo>>? TransferStarted;
@@ -59,7 +59,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
         _settings = settingsStore.Load();
         await Task.Run(() => StagingSink.CleanupStale(_settings.InboxPath), cancellationToken);
         if (!await FirewallAccessService.EnsureAsync(cancellationToken, wifiDirect: true))
-            throw new TransportException("Windows 防火墙未允许本软件接收连接。");
+            throw new TransportException(NoticeCode.FirewallBlocked);
 
         var listener = new TcpListener(IPAddress.Any, DirectProtocol.Port);
         listener.Start();
@@ -67,7 +67,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
         _acceptTask = AcceptLoopAsync(listener, _lifetime.Token);
         _discoveryCts = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
         _electionTask = DiscoveryLoopAsync(_discoveryCts.Token);
-        SetState(ConnectionState.WaitingForPeer, "Wi-Fi Direct 自动发现已启动（应急备用）");
+        SetState(ConnectionState.WaitingForPeer, NoticeCode.DirectStarted);
     }
 
     public async Task StopAsync()
@@ -75,7 +75,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
         if (!_started) return;
         _started = false;
         _discoveryCts?.Cancel();
-        await ReleaseLinkAsync("已停止 Wi-Fi Direct");
+        await ReleaseLinkAsync(NoticeCode.DirectStopped);
         if (_heartbeatTask is { } heartbeat)
         {
             await heartbeat;
@@ -89,7 +89,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
         _discoveryCts?.Dispose();
         _discoveryCts = null;
         _listener = null;
-        SetState(ConnectionState.Disconnected, "已断开 Wi-Fi Direct");
+        SetState(ConnectionState.Disconnected, NoticeCode.DirectDisconnected);
     }
 
     public async Task RespondToPairConfirmationAsync(string requestId, bool accepted)
@@ -103,7 +103,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
             _pendingPair = null;
             _pairReady?.TrySetCanceled();
             _linkCts?.Cancel();
-            SetState(ConnectionState.WaitingForPeer, "已拒绝首次配对");
+            SetState(ConnectionState.WaitingForPeer, NoticeCode.PairDeclined);
             return;
         }
         pending.LocalConfirmed = true;
@@ -113,7 +113,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
 
     public async Task SendTextAsync(string text, CancellationToken cancellationToken)
     {
-        var pair = _pair ?? throw new TransportException("尚未连接另一台设备。");
+        var pair = _pair ?? throw new TransportException(NoticeCode.NoPeer);
         var plan = FilePlanner.BuildText(text);
         var crc = Crc32.Compute(plan.MessageBytes!);
         var tag = DirectPairAuthentication.Tag(DirectPairAuthentication.SharedSecret, "text", pair.PairId, pair.LinkId, text, crc.ToString());
@@ -121,22 +121,22 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
         await using var stream = client.GetStream();
         await DirectProtocol.WriteJsonAsync(stream, DirectFrameType.Text, new DirectTextMessage(pair.PairId, pair.LinkId, text, crc, tag), cancellationToken);
         var reply = await ReadReplyAsync(stream, cancellationToken);
-        if (!reply.Accepted) throw new TransportException("对端未能接收文字。");
+        if (!reply.Accepted) throw new TransportException(NoticeCode.TextRejected);
     }
 
     public async Task SendFilesAsync(IReadOnlyList<string> selectedPaths, CancellationToken cancellationToken)
     {
-        var pair = _pair ?? throw new TransportException("尚未连接另一台设备。");
+        var pair = _pair ?? throw new TransportException(NoticeCode.NoPeer);
         var transferId = Guid.NewGuid().ToString("N");
         TransferItemInfo[]? items = null;
         var completedOk = false;
-        var completionMessage = "发送失败";
+        Notice completionMessage = NoticeCode.SendFailed;
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         await _stateGate.WaitAsync(cancellationToken);
         try
         {
             if (_outgoing != 0 || _incoming is not null)
-                throw new TransportException("当前已有传输任务正在进行。");
+                throw new TransportException(NoticeCode.Busy);
             Volatile.Write(ref _outgoing, 1);
             _outgoingCts = linked;
         }
@@ -149,7 +149,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
                 .Where(item => item.Type == "file")
                 .Select(item => new TransferItemInfo(Path.GetFileName(item.Path), item.Path, item.Type, item.Size))
                 .ToArray();
-            SetState(ConnectionState.Transferring, "正在发送文件…");
+            SetState(ConnectionState.Transferring, NoticeCode.SendingFiles);
             TransferStarted?.Invoke(TransferDirection.Send, transferId, items);
             using var client = await DirectProtocol.ConnectAsync(pair.PeerAddress, pair.PeerPort, linked.Token);
             _outgoingClient = client;
@@ -157,11 +157,11 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
             var offerTag = DirectPairAuthentication.Tag(DirectPairAuthentication.SharedSecret, "offer", pair.PairId, pair.LinkId, transferId);
             await DirectProtocol.WriteJsonAsync(stream, DirectFrameType.TransferOffer, new DirectTransferOffer(pair.PairId, pair.LinkId, transferId, plan.Manifest, offerTag), linked.Token);
             var offerReply = await ReadReplyAsync(stream, linked.Token);
-            if (!offerReply.Accepted) throw new TransportException("对端当前无法接收文件。");
+            if (!offerReply.Accepted) throw new TransportException(NoticeCode.FilesRejected);
 
             long completed = 0;
             var completedChunks = 0;
-            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, "正在发送…", 0, plan.Manifest.TotalBytes, 0, plan.Manifest.TotalChunks));
+            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, NoticeCode.Sending, 0, plan.Manifest.TotalBytes, 0, plan.Manifest.TotalChunks));
             foreach (var file in plan.Files)
             {
                 var crc = new Crc32();
@@ -174,7 +174,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
                     await DirectProtocol.WriteChunkAsync(stream, chunk.Index, data, linked.Token);
                     completed += data.Length;
                     completedChunks++;
-                    ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, "正在发送…", completed, plan.Manifest.TotalBytes, completedChunks, plan.Manifest.TotalChunks));
+                    ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, NoticeCode.Sending, completed, plan.Manifest.TotalBytes, completedChunks, plan.Manifest.TotalChunks));
                 }
                 FilePlanner.VerifySourceUnchanged(input, file.Entry.Size);
                 await DirectProtocol.WriteJsonAsync(stream, DirectFrameType.FileComplete, new DirectFileComplete(transferId, file.Entry.Path, crc.GetCurrent()), linked.Token);
@@ -182,19 +182,19 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
             var completeTag = DirectPairAuthentication.Tag(DirectPairAuthentication.SharedSecret, "complete", pair.PairId, pair.LinkId, transferId);
             await DirectProtocol.WriteJsonAsync(stream, DirectFrameType.TransferComplete, new DirectTransferComplete(pair.PairId, pair.LinkId, transferId, completeTag), linked.Token);
             var completeReply = await ReadReplyAsync(stream, linked.Token);
-            if (!completeReply.Accepted) throw new TransportException("文件 CRC32 完整性校验失败。");
+            if (!completeReply.Accepted) throw new TransportException(NoticeCode.BadCrc);
             completedOk = true;
-            completionMessage = "发送完成";
+            completionMessage = NoticeCode.Sent;
             ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, completionMessage, plan.Manifest.TotalBytes, plan.Manifest.TotalBytes, plan.Manifest.TotalChunks, plan.Manifest.TotalChunks));
         }
         catch (OperationCanceledException)
         {
-            completionMessage = "发送已取消";
+            completionMessage = NoticeCode.SendCancelled;
             throw;
         }
         catch (Exception exception)
         {
-            completionMessage = exception.Message;
+            completionMessage = Notice.FromError(exception);
             throw;
         }
         finally
@@ -218,7 +218,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
         }
         var transferId = _incoming?.TransferId;
         if (transferId is not null)
-            await AbortTransferAsync(transferId, "接收已取消");
+            await AbortTransferAsync(transferId, NoticeCode.ReceiveCancelled);
     }
 
     private async Task AcceptLoopAsync(TcpListener listener, CancellationToken cancellationToken)
@@ -267,7 +267,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
             if (first.Type == DirectFrameType.Disconnect)
             {
                 if (ValidControl(DirectProtocol.Deserialize<DirectPairControl>(first.Payload)))
-                    await ReleaseLinkAsync("对端已断开");
+                    await ReleaseLinkAsync(NoticeCode.PeerLeft);
                 return;
             }
             if (first.Type == DirectFrameType.Text)
@@ -311,7 +311,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
         finally
         {
             if (activeTransferId is not null && !transferFinished)
-                await AbortTransferAsync(activeTransferId, "接收已中断");
+                await AbortTransferAsync(activeTransferId, NoticeCode.ReceiveInterrupted);
             _clients.TryRemove(client, out _);
             client.Dispose();
         }
@@ -381,9 +381,9 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
                 .ToArray();
             _incoming = new ReceiveContext(offer.TransferId, offer.Manifest, sink, items);
             sink = null;
-            SetState(ConnectionState.Transferring, "正在接收文件…");
+            SetState(ConnectionState.Transferring, NoticeCode.ReceivingFiles);
             TransferStarted?.Invoke(TransferDirection.Receive, offer.TransferId, items);
-            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, "正在接收…", 0, offer.Manifest.TotalBytes, 0, offer.Manifest.TotalChunks));
+            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, NoticeCode.Receiving, 0, offer.Manifest.TotalBytes, 0, offer.Manifest.TotalChunks));
             return true;
         }
         catch
@@ -412,7 +412,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
             context.Completed[index] = true;
             context.NextChunkIndex++;
             context.CompletedBytes += data.Length;
-            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, "正在接收…", context.CompletedBytes, context.Manifest.TotalBytes, context.CompletedCount, context.Manifest.TotalChunks));
+            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, NoticeCode.Receiving, context.CompletedBytes, context.Manifest.TotalBytes, context.CompletedCount, context.Manifest.TotalChunks));
             return true;
         }
         finally { context.Gate.Release(); }
@@ -443,7 +443,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
             return false;
         await context.Gate.WaitAsync(cancellationToken);
         var ok = false;
-        var message = "文件 CRC32 完整性校验失败";
+        Notice message = NoticeCode.CrcFailed;
         var finalized = (IReadOnlyList<FinalizedItem>)[];
         try
         {
@@ -452,7 +452,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
             {
                 finalized = context.Sink.FinalizeToInbox(context.Manifest.TopLevel);
                 ok = true;
-                message = "接收完成";
+                message = NoticeCode.Received;
                 ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, message, context.Manifest.TotalBytes, context.Manifest.TotalBytes, context.Manifest.TotalChunks, context.Manifest.TotalChunks));
             }
             else
@@ -463,7 +463,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
         }
         catch (Exception exception)
         {
-            message = exception.Message;
+            message = Notice.FromError(exception);
             return false;
         }
         finally
@@ -476,7 +476,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
         }
     }
 
-    private async Task AbortTransferAsync(string transferId, string reason)
+    private async Task AbortTransferAsync(string transferId, Notice reason)
     {
         await _stateGate.WaitAsync();
         ReceiveContext? context;
@@ -508,7 +508,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
                 _linkCts?.Cancel();
                 _linkCts?.Dispose();
                 _linkCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                SetState(ConnectionState.WaitingForPeer, "正在扫描附近的 Wi-Fi Direct 设备…");
+                SetState(ConnectionState.WaitingForPeer, NoticeCode.Scanning);
                 var peer = await NativeWifiDirectClient.FindDiscoveryPeerAsync(LocalToken(), _linkCts.Token);
                 foreach (var expired in _ignoredPeers.Where(item => item.Value <= DateTimeOffset.UtcNow).Select(item => item.Key).ToArray())
                     _ignoredPeers.TryRemove(expired, out _);
@@ -526,7 +526,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { break; }
             catch (OperationCanceledException) { }
-            catch (Exception exception) { SetState(ConnectionState.WaitingForPeer, $"自动发现重试中：{exception.Message}"); }
+            catch (Exception exception) { SetState(ConnectionState.WaitingForPeer, new Notice(NoticeCode.DiscoveryRetry, exception.Message)); }
             if (_pair is null) await Task.Delay(Random.Shared.Next(700, 2200), cancellationToken);
         }
     }
@@ -537,10 +537,10 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
         var profile = DirectPairAuthentication.DiscoveryProfile(LocalToken());
         var host = new DirectHostProcess();
         _wifiHost = host;
-        SetState(ConnectionState.WaitingForPeer, "正在创建临时 Wi-Fi Direct 热点…");
+        SetState(ConnectionState.WaitingForPeer, NoticeCode.CreatingHotspot);
         await host.StartAsync(profile, cancellationToken);
         _pairReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        SetState(ConnectionState.WaitingForPeer, $"正在等待设备加入：{profile.Ssid}");
+        SetState(ConnectionState.WaitingForPeer, new Notice(NoticeCode.WaitingForJoin, profile.Ssid));
         var finished = await Task.WhenAny(_pairReady.Task, Task.Delay(TimeSpan.FromSeconds(Random.Shared.Next(12, 23)), cancellationToken));
         if (finished == _pairReady.Task) await _pairReady.Task;
         else if (_pendingPair is not null) await _pairReady.Task.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
@@ -551,20 +551,20 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
         var settings = _settings!;
         var client = new NativeWifiDirectClient();
         _wifiClient = client;
-        SetState(ConnectionState.Connecting, $"正在加入临时网络：{peer.Profile.Ssid}");
+        SetState(ConnectionState.Connecting, new Notice(NoticeCode.Joining, peer.Profile.Ssid));
         var hostAddress = await client.ConnectAsync(peer.Profile, cancellationToken);
         var hello = new DirectPairHello(1, settings.DirectDeviceId, settings.DeviceName, LocalToken(), peer.Token, "", DirectPairAuthentication.Tag(DirectPairAuthentication.SharedSecret, "hello", settings.DirectDeviceId, settings.DeviceName, LocalToken(), peer.Token));
         using var connection = await DirectProtocol.ConnectAsync(hostAddress, DirectProtocol.Port, cancellationToken);
         await using var stream = connection.GetStream();
         await DirectProtocol.WriteJsonAsync(stream, DirectFrameType.PairHello, hello, cancellationToken);
         var frame = await DirectProtocol.ReadFrameAsync(stream, cancellationToken);
-        if (frame.Type != DirectFrameType.PairWelcome) throw new TransportException("建网端未返回配对结果。");
+        if (frame.Type != DirectFrameType.PairWelcome) throw new TransportException(NoticeCode.NoPairResponse);
         var welcome = DirectProtocol.Deserialize<DirectPairWelcome>(frame.Payload);
         if (!welcome.Accepted || welcome.DeviceId is null || welcome.DeviceName is null || welcome.DeviceToken != peer.Token || welcome.LinkId is null || welcome.AuthenticationTag is null)
-            throw new TransportException("建网端拒绝了配对。");
+            throw new TransportException(NoticeCode.PairRejected);
         if (DirectPairAuthentication.DeviceToken(welcome.DeviceId) != welcome.DeviceToken ||
             !DirectPairAuthentication.Verify(DirectPairAuthentication.SharedSecret, welcome.AuthenticationTag, "welcome", welcome.DeviceId, welcome.DeviceName, welcome.DeviceToken, LocalToken(), welcome.LinkId))
-            throw new TransportException("建网端身份校验失败。");
+            throw new TransportException(NoticeCode.HostVerification);
         _pairReady = new(TaskCreationOptions.RunContinuationsAsynchronously);
         BeginPendingPair(CreateSession(welcome.DeviceId, welcome.DeviceName, welcome.DeviceToken, hostAddress, welcome.LinkId));
         await _pairReady.Task.WaitAsync(TimeSpan.FromSeconds(60), cancellationToken);
@@ -580,14 +580,14 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
         _pendingPair = pending;
         if (trusted)
         {
-            SetState(ConnectionState.Connecting, "正在恢复已知设备连接…");
+            SetState(ConnectionState.Connecting, NoticeCode.Reconnecting);
             _ = SendPairConfirmationAsync(pending, _linkCts?.Token ?? _lifetime.Token);
         }
         else
         {
             var code = DirectPairAuthentication.ConfirmationCode(session.LinkId, settings.DirectDeviceId, session.PeerDeviceId);
             var shortId = session.PeerDeviceId[..12].ToUpperInvariant();
-            SetState(ConnectionState.AwaitingPairConfirmation, $"等待确认设备：{session.PeerName}");
+            SetState(ConnectionState.AwaitingPairConfirmation, new Notice(NoticeCode.ConfirmDevice, session.PeerName));
             PairConfirmationRequired?.Invoke(new PairConfirmationRequest(requestId, TransferMode.WifiDirect, session.PeerDeviceId, session.PeerName, shortId, code, DateTimeOffset.Now.AddSeconds(60)));
         }
     }
@@ -630,7 +630,7 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
         });
         _pairReady?.TrySetResult(pending.Session);
         PeerChanged?.Invoke(ConnectedPeer);
-        SetState(ConnectionState.Connected, $"Wi-Fi Direct 已连接：{pending.Session.PeerName}");
+        SetState(ConnectionState.Connected, new Notice(NoticeCode.DirectConnected, pending.Session.PeerName));
         _heartbeatTask = HeartbeatLoopAsync(pending.Session, _linkCts?.Token ?? _lifetime.Token);
     }
 
@@ -650,11 +650,11 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { break; }
             catch { failures++; }
-            if (failures >= 3 && ReferenceEquals(_pair, session)) { await ReleaseLinkAsync("对端连接已断开"); break; }
+            if (failures >= 3 && ReferenceEquals(_pair, session)) { await ReleaseLinkAsync(NoticeCode.PeerLost); break; }
         }
     }
 
-    private async Task ReleaseLinkAsync(string status)
+    private async Task ReleaseLinkAsync(Notice status)
     {
         var pair = _pair;
         _pair = null;
@@ -703,18 +703,18 @@ public sealed class WifiDirectTransport(UnifiedSettingsStore settingsStore) : IT
     private void RestoreState()
     {
         if (!_started) return;
-        if (_pair is { } p) SetState(ConnectionState.Connected, $"Wi-Fi Direct 已连接：{p.PeerName}");
-        else SetState(ConnectionState.WaitingForPeer, "正在扫描附近的 Wi-Fi Direct 设备…");
+        if (_pair is { } p) SetState(ConnectionState.Connected, new Notice(NoticeCode.DirectConnected, p.PeerName));
+        else SetState(ConnectionState.WaitingForPeer, NoticeCode.Scanning);
     }
 
     private static async Task<DirectProtocolReply> ReadReplyAsync(Stream stream, CancellationToken cancellationToken)
     {
         var frame = await DirectProtocol.ReadFrameAsync(stream, cancellationToken);
-        if (frame.Type != DirectFrameType.Reply) throw new TransportException("对端返回了无效响应。");
+        if (frame.Type != DirectFrameType.Reply) throw new TransportException(NoticeCode.InvalidReply);
         return DirectProtocol.Deserialize<DirectProtocolReply>(frame.Payload);
     }
 
-    private void SetState(ConnectionState state, string detail)
+    private void SetState(ConnectionState state, Notice detail)
     {
         State = state;
         StatusDetail = detail;

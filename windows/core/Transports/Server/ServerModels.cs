@@ -46,22 +46,8 @@ public sealed record ServerEventMessage(
     [property: JsonPropertyName("occurredAt")] DateTimeOffset OccurredAt,
     [property: JsonPropertyName("data")] JsonElement Data);
 
-public sealed class ApiException(string code, int statusCode) : TransportException(MapCode(code))
+public sealed class ApiException(string code, int statusCode) : TransportException(new Notice(NoticeCode.ServerError, code))
 {
     public string Code { get; } = code;
     public int StatusCode { get; } = statusCode;
-
-    private static string MapCode(string code) => code switch
-    {
-        "SERVER_FULL" => "服务器两个座位已满，请稍后再试",
-        "TRANSFER_TOO_LARGE" or "PAYLOAD_TOO_LARGE" => "任务超过 20 GiB 上限",
-        "INSUFFICIENT_STORAGE" => "服务器可用空间不足",
-        "TRANSFER_EXPIRED" => "传输任务已超时过期",
-        "TRANSFER_NOT_FOUND" => "传输任务已结束或被取消",
-        "TRANSFER_REPLACED" => "传输任务已被新任务替换",
-        "PAYLOAD_NOT_FOUND" => "传输数据尚未到达服务器",
-        "COMMIT_NOT_FOUND" => "提交确认尚未到达服务器",
-        "UNAUTHORIZED" or "FORBIDDEN" or "AUTHORITY_NOT_INITIALIZED" or "ENROLLMENT_CLOSED" => "服务器授权或权限验证失败",
-        _ => $"服务器错误（{code}）"
-    };
 }

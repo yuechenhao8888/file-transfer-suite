@@ -4,11 +4,11 @@ public interface ITransferTransport : IAsyncDisposable
 {
     TransferMode Mode { get; }
     ConnectionState State { get; }
-    string StatusDetail { get; }
+    Notice StatusDetail { get; }
     PeerInfo? ConnectedPeer { get; }
     bool IsTransferring { get; }
 
-    event Action<ConnectionState, string>? ConnectionStateChanged;
+    event Action<ConnectionState, Notice>? ConnectionStateChanged;
     event Action<PeerInfo?>? PeerChanged;
     event Action<TransferProgress>? ProgressChanged;
     event Action<TransferDirection, string, IReadOnlyList<TransferItemInfo>>? TransferStarted;

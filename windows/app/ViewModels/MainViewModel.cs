@@ -1,13 +1,15 @@
-using System.Windows;
 using System.Windows.Input;
+using System.Windows;
 using FT.Windows.Core.Identity;
 using FT.Windows.Core.Platform;
 using FT.Windows.Core.Storage;
-using FT.Windows.Core.Transports;
 using FT.Windows.Core.Transports.Server;
 using FT.Windows.Core.Transports.TrustedLan;
 using FT.Windows.Core.Transports.WifiDirect;
+using FT.Windows.Core.Transports;
+using FT.Windows.Core;
 using FT.Windows.Infrastructure;
+using FT.Windows.Localization;
 
 namespace FT.Windows.ViewModels;
 
@@ -32,7 +34,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
     private PairConfirmationViewModel? _pendingPairConfirmation;
     private CancellationTokenSource? _startCts;
     private CancellationTokenSource? _networkRefreshCts;
-    private string _globalError = "";
+    private Notice _globalError;
 
     public MainViewModel()
     {
@@ -43,7 +45,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
         ShowHomeCommand = new AsyncRelayCommand(ShowHomeAsync);
         ShowSettingsCommand = new RelayCommand(ShowSettings);
-        DismissErrorCommand = new RelayCommand(() => GlobalError = "");
+        DismissErrorCommand = new RelayCommand(() => SetError(default));
     }
 
     public HomeViewModel Home { get; }
@@ -70,11 +72,19 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         private set => SetProperty(ref _pendingPairConfirmation, value);
     }
 
-    public string GlobalError
+    public void ToggleLanguage()
     {
-        get => _globalError;
-        private set => SetProperty(ref _globalError, value);
+        Loc.Current.Toggle();
+        foreach (var card in Home.Modes) card.RefreshLanguage();
+        Settings.RefreshLanguage();
+        ActiveTransfer?.RefreshLanguage();
+        PendingPairConfirmation?.RefreshLanguage();
+        OnPropertyChanged(nameof(GlobalError));
     }
+
+    public string GlobalError => Loc.Current.Describe(_globalError);
+
+    private void SetError(Notice value) => SetProperty(ref _globalError, value, nameof(GlobalError));
 
     public async Task InitializeAsync()
     {
@@ -99,7 +109,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
 
     private async Task EnterModeAsync(TransferMode mode)
     {
-        GlobalError = "";
+        SetError(default);
         await TearDownTransportAsync();
 
         ITransferTransport transport = mode switch
@@ -126,7 +136,7 @@ public sealed class MainViewModel : ObservableObject, IAsyncDisposable
         catch (OperationCanceledException) { }
         catch (Exception exception)
         {
-            GlobalError = exception.Message;
+            SetError(Notice.FromError(exception));
             await TearDownTransportAsync();
             CurrentPage = AppPage.Home;
             await Home.RefreshAsync();

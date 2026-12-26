@@ -36,7 +36,7 @@ public sealed class ServerEnrollmentClient(UnifiedSettingsStore settingsStore, I
             created.ExpiresAt);
     }
 
-    public async Task WaitForApprovalAsync(EnrollmentDisplay enrollment, IProgress<string>? progress, CancellationToken cancellationToken)
+    public async Task WaitForApprovalAsync(EnrollmentDisplay enrollment, IProgress<Notice>? progress, CancellationToken cancellationToken)
     {
         var settings = settingsStore.Load();
         await using var api = new ServerApiClient(settings.Server.ServerUrl, settings.Server.ServerSpkiSha256);
@@ -47,8 +47,8 @@ public sealed class ServerEnrollmentClient(UnifiedSettingsStore settingsStore, I
             if (string.Equals(status.Status, "approved", StringComparison.OrdinalIgnoreCase))
             {
                 if (status.Certificate is null || status.RootSignature is null || status.RootPublicKey is null)
-                    throw new TransportException("授权台返回的证书信息不完整。");
-                var keyName = settings.IdentityKeyName ?? throw new TransportException("本机设备密钥缺失。");
+                    throw new TransportException(NoticeCode.IncompleteCertificate);
+                var keyName = settings.IdentityKeyName ?? throw new TransportException(NoticeCode.MissingKey);
                 var publicKey = identityProvider.ExportPublicKey(keyName);
                 var certificate = Base64Url.Decode(status.Certificate);
                 var rootSignature = Base64Url.Decode(status.RootSignature);
@@ -58,7 +58,7 @@ public sealed class ServerEnrollmentClient(UnifiedSettingsStore settingsStore, I
                     !parsed.PublicKey.AsSpan().SequenceEqual(publicKey) ||
                     !CryptoCodec.Verify(rootPublicKey, certificate, rootSignature))
                 {
-                    throw new TransportException("授权证书验签失败。");
+                    throw new TransportException(NoticeCode.InvalidSignature);
                 }
                 settingsStore.Update(current =>
                 {
@@ -67,14 +67,14 @@ public sealed class ServerEnrollmentClient(UnifiedSettingsStore settingsStore, I
                     current.Server.RootSignature = status.RootSignature;
                     current.Server.RootPublicKey = status.RootPublicKey;
                 });
-                progress?.Report("设备授权已完成");
+                progress?.Report(NoticeCode.Authorized);
                 return;
             }
             if (string.Equals(status.Status, "expired", StringComparison.OrdinalIgnoreCase))
-                throw new TransportException("授权申请已过期，请重新发起申请。");
-            progress?.Report("正在等待授权台批准…");
+                throw new TransportException(NoticeCode.RequestExpired);
+            progress?.Report(NoticeCode.AwaitingApproval);
             await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
         }
-        throw new TransportException("授权申请已过期，请重新发起申请。");
+        throw new TransportException(NoticeCode.RequestExpired);
     }
 }

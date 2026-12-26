@@ -37,7 +37,7 @@ public sealed record PeerInfo(string DeviceId, string DeviceName, string? Finger
 
 public sealed record TransferProgress(
     TransferDirection Direction,
-    string Stage,
+    Notice Stage,
     long CompletedBytes,
     long TotalBytes,
     int CompletedChunks,
@@ -51,9 +51,14 @@ public sealed record TransferCompletedEvent(
     TransferDirection Direction,
     string TransferId,
     bool Succeeded,
-    string Message,
+    Notice Message,
     IReadOnlyList<FinalizedItem> FinalizedItems,
-    IReadOnlyList<TransferItemInfo> Entries);
+    IReadOnlyList<TransferItemInfo> Entries)
+{
+    public TransferItemState State => Succeeded ? TransferItemState.Completed :
+        Message.Code is NoticeCode.SendCancelled or NoticeCode.ReceiveCancelled or NoticeCode.TransferCancelled
+            ? TransferItemState.Cancelled : TransferItemState.Failed;
+}
 
 public sealed record ReceivedTextEvent(string Text, DateTimeOffset ReceivedAt, string SenderName);
 
@@ -66,8 +71,7 @@ public sealed record PairConfirmationRequest(
     string ConfirmationCode,
     DateTimeOffset ExpiresAt);
 
-public class TransportException : Exception
+public class TransportException(Notice notice, Exception? inner = null) : Exception(notice.ToString(), inner)
 {
-    public TransportException(string message) : base(message) { }
-    public TransportException(string message, Exception inner) : base(message, inner) { }
+    public Notice Notice { get; } = notice;
 }

@@ -4,7 +4,9 @@ using FT.Windows.Core.Identity;
 using FT.Windows.Core.Platform;
 using FT.Windows.Core.Storage;
 using FT.Windows.Core.Transports.Server;
+using FT.Windows.Core;
 using FT.Windows.Infrastructure;
+using FT.Windows.Localization;
 
 namespace FT.Windows.ViewModels;
 
@@ -18,7 +20,7 @@ public sealed class TrustedLanPeerItemViewModel(TrustedLanPeer peer)
         get
         {
             try { return CryptoCodec.FormatShortFingerprint(CryptoCodec.PublicKeyFingerprint(Base64Url.Decode(Model.PublicKey))); }
-            catch { return "未知指纹"; }
+            catch { return "—"; }
         }
     }
     public string LastSeenText => Model.LastSeen.ToString("yyyy-MM-dd HH:mm");
@@ -36,8 +38,8 @@ public sealed class SettingsViewModel : ObservableObject
     private string _inboxPath = "";
     private string _serverUrl = "";
     private string _serverSpkiSha256 = "";
-    private string _statusMessage = "";
-    private string _currentWifiText = "正在检测当前 Wi-Fi…";
+    private Func<Loc, string>? _status;
+    private WifiSnapshot? _currentWifi;
     private bool _hasCurrentWifi;
     private bool _isCurrentWifiTrusted;
     private bool _isServerAuthorized;
@@ -46,7 +48,7 @@ public sealed class SettingsViewModel : ObservableObject
     private string _enrollmentId = "";
     private string _enrollmentDeviceId = "";
     private string _enrollmentFingerprint = "";
-    private string _enrollmentStatus = "";
+    private Func<Loc, string>? _enrollment;
 
     public SettingsViewModel(
         UnifiedSettingsStore settingsStore,
@@ -87,8 +89,21 @@ public sealed class SettingsViewModel : ObservableObject
     public string InboxPath { get => _inboxPath; set => SetProperty(ref _inboxPath, value); }
     public string ServerUrl { get => _serverUrl; set => SetProperty(ref _serverUrl, value); }
     public string ServerSpkiSha256 { get => _serverSpkiSha256; set => SetProperty(ref _serverSpkiSha256, value); }
-    public string StatusMessage { get => _statusMessage; set => SetProperty(ref _statusMessage, value); }
-    public string CurrentWifiText { get => _currentWifiText; private set => SetProperty(ref _currentWifiText, value); }
+    public string StatusMessage => _status?.Invoke(Loc.Current) ?? "";
+    public string EnrollmentStatus => _enrollment?.Invoke(Loc.Current) ?? "";
+    private void SetStatus(Func<Loc, string> message) => SetProperty(ref _status, message, nameof(StatusMessage));
+    private void SetEnrollment(Func<Loc, string> message) => SetProperty(ref _enrollment, message, nameof(EnrollmentStatus));
+
+    public void RefreshLanguage()
+    {
+        OnPropertyChanged(nameof(StatusMessage));
+        OnPropertyChanged(nameof(EnrollmentStatus));
+        OnPropertyChanged(nameof(CurrentWifiText));
+        OnPropertyChanged(nameof(TrustCurrentWifiButtonText));
+        OnPropertyChanged(nameof(ServerAuthBadge));
+    }
+
+    public string CurrentWifiText => Loc.Current.Wifi(_currentWifi);
     public bool HasCurrentWifi { get => _hasCurrentWifi; private set => SetProperty(ref _hasCurrentWifi, value); }
     public bool IsCurrentWifiTrusted
     {
@@ -99,7 +114,7 @@ public sealed class SettingsViewModel : ObservableObject
                 OnPropertyChanged(nameof(TrustCurrentWifiButtonText));
         }
     }
-    public string TrustCurrentWifiButtonText => IsCurrentWifiTrusted ? "当前网络已信任" : "信任当前 Wi-Fi";
+    public string TrustCurrentWifiButtonText => IsCurrentWifiTrusted ? Loc.Current.Pick("当前网络已信任", "Network Trusted") : Loc.Current.Pick("信任当前 Wi-Fi", "Trust This Network");
     public bool IsServerAuthorized
     {
         get => _isServerAuthorized;
@@ -109,13 +124,12 @@ public sealed class SettingsViewModel : ObservableObject
                 OnPropertyChanged(nameof(ServerAuthBadge));
         }
     }
-    public string ServerAuthBadge => IsServerAuthorized ? "已授权" : "未授权";
+    public string ServerAuthBadge => IsServerAuthorized ? Loc.Current.Pick("已授权", "Authorized") : Loc.Current.Pick("未授权", "Not authorized");
     public bool IsEnrolling { get => _isEnrolling; private set => SetProperty(ref _isEnrolling, value); }
     public string EnrollmentComparisonCode { get => _enrollmentComparisonCode; private set => SetProperty(ref _enrollmentComparisonCode, value); }
     public string EnrollmentId { get => _enrollmentId; private set => SetProperty(ref _enrollmentId, value); }
     public string EnrollmentDeviceId { get => _enrollmentDeviceId; private set => SetProperty(ref _enrollmentDeviceId, value); }
     public string EnrollmentFingerprint { get => _enrollmentFingerprint; private set => SetProperty(ref _enrollmentFingerprint, value); }
-    public string EnrollmentStatus { get => _enrollmentStatus; private set => SetProperty(ref _enrollmentStatus, value); }
     public bool HasTrustedNetworks => TrustedNetworks.Count > 0;
     public bool HasTrustedLanPeers => TrustedLanPeers.Count > 0;
     public bool HasDirectKnownDevices => DirectKnownDevices.Count > 0;
@@ -161,9 +175,7 @@ public sealed class SettingsViewModel : ObservableObject
         var wifi = _wifiProvider.GetCurrent();
         HasCurrentWifi = wifi is not null;
         IsCurrentWifiTrusted = wifi is not null && TrustedNetworks.Any(item => string.Equals(item.Key, wifi.Key, StringComparison.Ordinal));
-        CurrentWifiText = wifi is null
-            ? "当前未连接 Wi-Fi"
-            : $"{wifi.DisplayName}  ·  {wifi.Details}";
+        SetProperty(ref _currentWifi, wifi, nameof(CurrentWifiText));
         CommandManager.InvalidateRequerySuggested();
     }
 
@@ -197,11 +209,12 @@ public sealed class SettingsViewModel : ObservableObject
                 }
             });
             Reload();
-            StatusMessage = "设置已保存";
+            SetStatus(loc => loc.Saved);
         }
         catch (Exception exception)
         {
-            StatusMessage = exception.Message;
+            var error = Notice.FromError(exception);
+            SetStatus(loc => loc.Describe(error));
         }
     }
 
@@ -210,7 +223,7 @@ public sealed class SettingsViewModel : ObservableObject
         CancelEnrollment();
         _enrollmentCts = new CancellationTokenSource();
         IsEnrolling = true;
-        EnrollmentStatus = "正在提交授权申请…";
+        SetEnrollment(loc => loc.Submitting);
         try
         {
             var display = await _enrollmentClient.BeginAsync(ServerUrl, ServerSpkiSha256, DeviceName, _enrollmentCts.Token);
@@ -218,21 +231,28 @@ public sealed class SettingsViewModel : ObservableObject
             EnrollmentId = display.EnrollmentId;
             EnrollmentDeviceId = display.DeviceId;
             EnrollmentFingerprint = CryptoCodec.FormatShortFingerprint(display.PublicKeyFingerprint);
-            EnrollmentStatus = "请在授权台核对上方 6 位码并点击批准…";
+            SetEnrollment(loc => loc.CheckCode);
 
-            var progress = new Progress<string>(msg => EnrollmentStatus = msg);
+            var request = _enrollmentCts;
+            var progress = new Progress<Notice>(notice =>
+            {
+                if (_enrollmentCts == request && !request.IsCancellationRequested)
+                    SetEnrollment(loc => loc.Describe(notice));
+            });
             await _enrollmentClient.WaitForApprovalAsync(display, progress, _enrollmentCts.Token);
+            SetEnrollment(loc => loc.Describe(NoticeCode.Authorized));
             IsServerAuthorized = true;
-            StatusMessage = "服务器设备授权已完成";
+            SetStatus(loc => loc.Approved);
         }
         catch (OperationCanceledException)
         {
-            EnrollmentStatus = "已取消授权申请";
+            SetEnrollment(loc => loc.RequestCancelled);
         }
         catch (Exception exception)
         {
-            EnrollmentStatus = exception.Message;
-            StatusMessage = exception.Message;
+            var error = Notice.FromError(exception);
+            SetEnrollment(loc => loc.Describe(error));
+            SetStatus(loc => loc.Describe(error));
         }
         finally
         {
@@ -252,7 +272,7 @@ public sealed class SettingsViewModel : ObservableObject
         var wifi = _wifiProvider.GetCurrent();
         if (wifi is null)
         {
-            StatusMessage = "当前未连接 Wi-Fi";
+            SetStatus(loc => loc.Describe(NoticeCode.NoWifi));
             return;
         }
         _settingsStore.Update(settings =>
@@ -261,7 +281,8 @@ public sealed class SettingsViewModel : ObservableObject
                 settings.TrustedNetworks.Add(new TrustedWifi(wifi.Key, wifi.DisplayName, wifi.Ssid, wifi.Bssid, wifi.Gateway, DateTimeOffset.Now));
         });
         RefreshTrustedNetworks(_settingsStore.Load());
-        StatusMessage = $"已信任 Wi-Fi：{wifi.DisplayName}";
+        var name = wifi.DisplayName;
+        SetStatus(loc => loc.WifiTrusted(name));
     }
 
     private void RemoveTrustedWifi(TrustedWifi? wifi)
@@ -269,7 +290,8 @@ public sealed class SettingsViewModel : ObservableObject
         if (wifi is null) return;
         _settingsStore.Update(settings => settings.TrustedNetworks.RemoveAll(item => string.Equals(item.Key, wifi.Key, StringComparison.Ordinal)));
         RefreshTrustedNetworks(_settingsStore.Load());
-        StatusMessage = $"已移除可信 Wi-Fi：{wifi.Name}";
+        var name = wifi.Name;
+        SetStatus(loc => loc.WifiRemoved(name));
     }
 
     private void RemoveTrustedLanPeer(TrustedLanPeerItemViewModel? peer)
@@ -277,7 +299,8 @@ public sealed class SettingsViewModel : ObservableObject
         if (peer is null) return;
         _settingsStore.Update(settings => settings.TrustedLanPeers.RemoveAll(item => string.Equals(item.DeviceId, peer.DeviceId, StringComparison.OrdinalIgnoreCase)));
         RefreshTrustedLanPeers(_settingsStore.Load());
-        StatusMessage = $"已撤销局域网设备信任：{peer.DeviceName}";
+        var name = peer.DeviceName;
+        SetStatus(loc => loc.PeerRemoved(name));
     }
 
     private void RemoveDirectKnownDevice(DirectKnownDevice? device)
@@ -285,6 +308,7 @@ public sealed class SettingsViewModel : ObservableObject
         if (device is null) return;
         _settingsStore.Update(settings => settings.DirectKnownDevices.RemoveAll(item => string.Equals(item.DeviceId, device.DeviceId, StringComparison.OrdinalIgnoreCase)));
         RefreshDirectKnownDevices(_settingsStore.Load());
-        StatusMessage = $"已删除 Wi-Fi Direct 设备：{device.DeviceName}";
+        var name = device.DeviceName;
+        SetStatus(loc => loc.DeviceRemoved(name));
     }
 }

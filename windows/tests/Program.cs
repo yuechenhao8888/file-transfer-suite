@@ -7,6 +7,8 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using FT.Windows.Core;
+using FT.Windows.Localization;
 using FT.Windows.Core.Identity;
 using FT.Windows.Core.Platform;
 using FT.Windows.Core.Storage;
@@ -61,8 +63,39 @@ internal static class Program
         }
     }
 
+    private static void TestLocalization()
+    {
+        var loc = Loc.Current;
+        var startupLanguage = loc.IsChinese;
+        var sent = new TransferCompletedEvent(TransferDirection.Send, "test", true, NoticeCode.Sent, [], []);
+        var failed = sent with { Succeeded = false, Message = new Notice(NoticeCode.SystemError, "取消.txt") };
+        Assert(sent.State == TransferItemState.Completed && failed.State == TransferItemState.Failed, "A file name must not determine a transfer result.");
+        foreach (var code in new[] { NoticeCode.SendCancelled, NoticeCode.ReceiveCancelled, NoticeCode.TransferCancelled })
+            Assert((failed with { Message = code }).State == TransferItemState.Cancelled, "Missing cancellation state.");
+
+        for (var pass = 0; pass < 2; pass++)
+        {
+            foreach (var code in Enum.GetValues<NoticeCode>())
+            {
+                if (code == NoticeCode.None) continue;
+                var notice = new Notice(code, "sample");
+                var text = loc.Describe(notice);
+                Assert(!string.IsNullOrEmpty(text) && text != notice.ToString(), $"Missing translation for {code}.");
+            }
+            Assert(loc.Describe(new Notice(NoticeCode.TrustedWifi, "家里 {0}")).Contains("家里 {0}"), "Network name changed.");
+            Assert(loc.Describe(Notice.FromError(new ApiException("UNKNOWN_TEST", 500))).Contains("UNKNOWN_TEST"), "Lost server error code.");
+            Assert(loc.NetworkDetails("未知", "ap").Contains(loc.IsChinese ? "未知" : "Unknown"), "Missing localized network fallback.");
+            Assert(loc.Added(1) == (loc.IsChinese ? "已添加 1 个项目" : "Added 1 item"), "Incorrect singular count.");
+            Assert(loc.Added(2) == (loc.IsChinese ? "已添加 2 个项目" : "Added 2 items"), "Incorrect plural count.");
+            loc.Toggle();
+        }
+        Assert(loc.IsChinese == startupLanguage, "Language round trip failed.");
+        Console.WriteLine("  [PASS] Localized notices, counts and completion states.");
+    }
+
     private static void RunUnitAndSecurityTests(string workRoot)
     {
+        TestLocalization();
         var sampleBytes = Encoding.ASCII.GetBytes("123456789");
         Assert(Crc32.Compute(sampleBytes) == 0xCBF43926u, "CRC32 standard vector mismatch.");
 
@@ -184,6 +217,15 @@ internal static class Program
         {
             DeviceName = "Unsaved", InboxPath = "Draft", ServerUrl = "https://example.invalid", ServerSpkiSha256 = "draft"
         };
+        var snapshot = File.ReadAllText(store.FilePath);
+        var reads = wifi.Reads;
+        var originalWifi = settings.CurrentWifiText;
+        Loc.Current.Toggle();
+        settings.RefreshLanguage();
+        Assert(settings.CurrentWifiText != originalWifi && settings.CurrentWifiText.Contains("Test"), "Wi-Fi detail did not update.");
+        Assert(reads == wifi.Reads && snapshot == File.ReadAllText(store.FilePath), "Switching language reloaded Wi-Fi or changed settings.");
+        Loc.Current.Toggle();
+        settings.RefreshLanguage();
         settings.TrustCurrentWifiCommand.Execute(null);
         Assert(settings.IsCurrentWifiTrusted, "Trust action did not refresh current network.");
         settings.RemoveTrustedWifiCommand.Execute(settings.TrustedNetworks.Single());
@@ -350,7 +392,7 @@ internal static class Program
         var pair = Activator.CreateInstance(pairType, "pair", "link", "peer", "Test", "token", IPAddress.Loopback, port)!;
         type.GetField("_settings", flags)!.SetValue(direct, store.Load());
         type.GetField("_pair", flags)!.SetValue(direct, pair);
-        type.GetMethod("SetState", flags)!.Invoke(direct, [ConnectionState.Connected, "Test"]);
+        type.GetMethod("SetState", flags)!.Invoke(direct, [ConnectionState.Connected, new Notice(NoticeCode.DirectConnected, "Test")]);
         var offerTag = DirectPairAuthentication.Tag(DirectPairAuthentication.SharedSecret, "offer", "pair", "link", "test");
         var offer = new DirectTransferOffer("pair", "link", "test", UncreatableManifest(), offerTag);
         var accepted = await (Task<bool>)type.GetMethod("HandleOfferAsync", flags)!.Invoke(direct, [offer, ct])!;
@@ -369,6 +411,13 @@ internal static class Program
             var stream = client.GetStream();
             var request = await DirectProtocol.ReadFrameAsync(stream, ct);
             Assert(DirectProtocol.Deserialize<DirectTextMessage>(request.Payload).Text == "snapshot", "Unexpected draft.");
+            var title = vm.ModeTitle;
+            var status = vm.UnifiedStatusText;
+            Loc.Current.Toggle();
+            vm.RefreshLanguage();
+            Assert(vm.ModeTitle == title && vm.UnifiedStatusText != status && vm.MessageText == "snapshot", "Language switch changed the draft or failed to update connection status.");
+            Loc.Current.Toggle();
+            vm.RefreshLanguage();
             if (edit) vm.MessageText = "next";
             await DirectProtocol.WriteJsonAsync(stream, DirectFrameType.Reply, new DirectProtocolReply(true), ct);
             await send.WaitAsync(ct);

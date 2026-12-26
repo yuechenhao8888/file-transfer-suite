@@ -67,5 +67,4 @@ public sealed record WifiSnapshot(
     Guid AdapterId)
 {
     public string DisplayName => string.IsNullOrWhiteSpace(Ssid) ? ProfileName : Ssid;
-    public string Details => $"网关 {Gateway}  ·  接入点 {Bssid}";
 }

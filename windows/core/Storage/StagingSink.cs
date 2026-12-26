@@ -117,7 +117,7 @@ public sealed class StagingSink : IDisposable
                 var source = FilePlanner.SafeDestination(_stagingRoot, name);
                 var isDirectory = Directory.Exists(source);
                 if (!isDirectory && !File.Exists(source))
-                    throw new InvalidDataException($"接收内容不完整：{name}");
+                    throw new InvalidDataException($"接收内容不完整：{name}") { Data = { [typeof(Notice)] = new Notice(NoticeCode.IncompleteItem, name) } };
                 var destination = AvailableDestination(_inboxPath, name, isDirectory);
                 if (isDirectory) Directory.Move(source, destination);
                 else File.Move(source, destination);
@@ -143,7 +143,7 @@ public sealed class StagingSink : IDisposable
                 }
             }
             if (remaining.Count > 0)
-                throw new IOException($"{failure.Message} 以下项目回滚失败，请检查：{string.Join("、", remaining)}", failure);
+                throw new IOException($"{failure.Message} 以下项目回滚失败，请检查：{string.Join("、", remaining)}", failure) { Data = { [typeof(Notice)] = new Notice(NoticeCode.RollbackFailed, string.Join(", ", remaining), failure.Message) } };
             throw;
         }
     }

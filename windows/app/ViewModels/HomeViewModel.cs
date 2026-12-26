@@ -1,35 +1,31 @@
 using System.Collections.ObjectModel;
-using System.Windows;
 using System.Windows.Input;
+using System.Windows;
 using FT.Windows.Core.Platform;
 using FT.Windows.Core.Transports;
+using FT.Windows.Core;
 using FT.Windows.Infrastructure;
+using FT.Windows.Localization;
 
 namespace FT.Windows.ViewModels;
 
 public sealed class ModeCardViewModel : ObservableObject
 {
     private bool _available;
-    private string _statusText = "检测中…";
-    private string _actionHint = "";
+    private Notice _status;
 
-    public ModeCardViewModel(TransferMode mode, string title, string subtitle, string badge, bool isFallback, Action<TransferMode> enterAction, Action openSettingsAction)
+    public ModeCardViewModel(TransferMode mode, Action<TransferMode> enterAction, Action openSettingsAction)
     {
         Mode = mode;
-        Title = title;
-        Subtitle = subtitle;
-        Badge = badge;
-        IsFallback = isFallback;
         EnterCommand = new RelayCommand(() => enterAction(mode), () => Available);
         OpenSettingsCommand = new RelayCommand(openSettingsAction);
     }
 
     public TransferMode Mode { get; }
-    public string Title { get; }
-    public string Subtitle { get; }
-    public string Badge { get; }
-    public bool HasBadge => !string.IsNullOrWhiteSpace(Badge);
-    public bool IsFallback { get; }
+    public string Title => Loc.Current.ModeName(Mode);
+    public string Subtitle => Loc.Current.Subtitle(Mode);
+    public string Badge => Loc.Current.Backup;
+    public bool HasBadge => Mode == TransferMode.WifiDirect;
     public ICommand EnterCommand { get; }
     public ICommand OpenSettingsCommand { get; }
 
@@ -46,29 +42,26 @@ public sealed class ModeCardViewModel : ObservableObject
         }
     }
 
-    public bool NeedsSetup => !Available && !string.IsNullOrWhiteSpace(ActionHint);
-
-    public string StatusText
-    {
-        get => _statusText;
-        set => SetProperty(ref _statusText, value);
-    }
-
-    public string ActionHint
-    {
-        get => _actionHint;
-        set
-        {
-            if (SetProperty(ref _actionHint, value))
-                OnPropertyChanged(nameof(NeedsSetup));
-        }
-    }
+    public bool NeedsSetup => !Available && _status.Code != NoticeCode.None;
+    public string StatusText => _status.Code == NoticeCode.None ? Loc.Current.Checking : Loc.Current.Describe(_status);
+    public string ActionHint => Loc.Current.Hint(_status.Code);
 
     public void Apply(ModeAvailability result)
     {
+        _status = result.Status;
         Available = result.Available;
-        StatusText = result.StatusText;
-        ActionHint = result.ActionHint ?? "";
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(ActionHint));
+        OnPropertyChanged(nameof(NeedsSetup));
+    }
+
+    public void RefreshLanguage()
+    {
+        OnPropertyChanged(nameof(Title));
+        OnPropertyChanged(nameof(Subtitle));
+        OnPropertyChanged(nameof(Badge));
+        OnPropertyChanged(nameof(StatusText));
+        OnPropertyChanged(nameof(ActionHint));
     }
 
     private void RaiseEnterCanExecuteChanged()
@@ -91,30 +84,9 @@ public sealed class HomeViewModel : ObservableObject
         _eligibility = eligibility;
         Modes =
         [
-            new ModeCardViewModel(
-                TransferMode.Server,
-                "服务器传输",
-                "跨网络加密传输",
-                "",
-                false,
-                enterMode,
-                openSettings),
-            new ModeCardViewModel(
-                TransferMode.TrustedLan,
-                "可信局域网",
-                "同一 Wi-Fi 下高速直传",
-                "",
-                false,
-                enterMode,
-                openSettings),
-            new ModeCardViewModel(
-                TransferMode.WifiDirect,
-                "Wi-Fi Direct",
-                "无网络时的临时直连",
-                "备用",
-                true,
-                enterMode,
-                openSettings)
+            new ModeCardViewModel(TransferMode.Server, enterMode, openSettings),
+            new ModeCardViewModel(TransferMode.TrustedLan, enterMode, openSettings),
+            new ModeCardViewModel(TransferMode.WifiDirect, enterMode, openSettings)
         ];
         RefreshCommand = new AsyncRelayCommand(RefreshAsync);
     }

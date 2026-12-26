@@ -21,7 +21,7 @@ internal sealed class NativeWifiDirectClient : IAsyncDisposable
     public static async Task<DirectDiscoveryPeer?> FindDiscoveryPeerAsync(string localToken, CancellationToken cancellationToken)
     {
         var result = WlanOpenHandle(2, IntPtr.Zero, out _, out var client);
-        if (result != 0) throw new TransportException($"无法打开 Windows Wi-Fi 服务：{result}");
+        if (result != 0) throw new TransportException(new Notice(NoticeCode.WifiService, result.ToString()));
         try
         {
             var interfaces = EnumerateInterfaces(client);
@@ -35,7 +35,7 @@ internal sealed class NativeWifiDirectClient : IAsyncDisposable
                 lock (gate) { pending.Remove(data.InterfaceGuid); if (pending.Count == 0) completed.TrySetResult(); }
             };
             var registered = WlanRegisterNotification(client, WlanNotificationSourceAcm, true, callback, IntPtr.Zero, IntPtr.Zero, out _);
-            if (registered != 0) throw new TransportException($"无法监听 Windows Wi-Fi 扫描结果：{registered}");
+            if (registered != 0) throw new TransportException(new Notice(NoticeCode.ScanFailed, registered.ToString()));
             foreach (var item in interfaces)
             {
                 var interfaceId = item.InterfaceGuid;
@@ -86,11 +86,11 @@ internal sealed class NativeWifiDirectClient : IAsyncDisposable
     {
         if (_client != IntPtr.Zero) throw new InvalidOperationException("Wi-Fi 客户端已经启动。");
         var result = WlanOpenHandle(2, IntPtr.Zero, out _, out _client);
-        if (result != 0) throw new TransportException($"无法打开 Windows Wi-Fi 服务：{result}");
+        if (result != 0) throw new TransportException(new Notice(NoticeCode.WifiService, result.ToString()));
         try
         {
             var interfaces = EnumerateInterfaces(_client);
-            if (interfaces.Count == 0) throw new TransportException("没有可用的 Windows Wi-Fi 适配器。");
+            if (interfaces.Count == 0) throw new TransportException(NoticeCode.NoWindowsAdapter);
             var xml = BuildProfileXml(profile);
             _profileName = profile.ProfileName;
             foreach (var item in interfaces)
@@ -112,7 +112,7 @@ internal sealed class NativeWifiDirectClient : IAsyncDisposable
                     return await WaitForGatewayAsync(_interfaceId, cancellationToken);
                 }
             }
-            throw new TransportException($"未能自动加入临时网络 {profile.Ssid}。");
+            throw new TransportException(new Notice(NoticeCode.JoinFailed, profile.Ssid));
         }
         catch
         {
@@ -131,7 +131,7 @@ internal sealed class NativeWifiDirectClient : IAsyncDisposable
             if (gateway is not null && !gateway.Equals(IPAddress.Any)) return gateway;
             await Task.Delay(500, cancellationToken);
         }
-        throw new TransportException("已加入临时网络，但未能获取建网端地址。");
+        throw new TransportException(NoticeCode.NoHostAddress);
     }
 
     private static string BuildProfileXml(DirectWifiProfile profile)
@@ -157,7 +157,7 @@ internal sealed class NativeWifiDirectClient : IAsyncDisposable
     private static List<WlanInterfaceInfo> EnumerateInterfaces(IntPtr client)
     {
         var result = WlanEnumInterfaces(client, IntPtr.Zero, out var pointer);
-        if (result != 0) throw new TransportException($"无法枚举 Wi-Fi 适配器：{result}");
+        if (result != 0) throw new TransportException(new Notice(NoticeCode.AdapterListFailed, result.ToString()));
         try
         {
             var count = Marshal.ReadInt32(pointer);

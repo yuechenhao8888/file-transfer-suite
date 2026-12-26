@@ -25,11 +25,11 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
 
     public TransferMode Mode => TransferMode.Server;
     public ConnectionState State { get; private set; } = ConnectionState.Disconnected;
-    public string StatusDetail { get; private set; } = "未连接";
+    public Notice StatusDetail { get; private set; } = NoticeCode.Disconnected;
     public PeerInfo? ConnectedPeer { get; private set; }
     public bool IsTransferring => _activeTransferCts is not null;
 
-    public event Action<ConnectionState, string>? ConnectionStateChanged;
+    public event Action<ConnectionState, Notice>? ConnectionStateChanged;
     public event Action<PeerInfo?>? PeerChanged;
     public event Action<TransferProgress>? ProgressChanged;
     public event Action<TransferDirection, string, IReadOnlyList<TransferItemInfo>>? TransferStarted;
@@ -41,12 +41,12 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
     public async Task StartAsync(CancellationToken cancellationToken)
     {
         if (_api is not null) return;
-        SetState(ConnectionState.Connecting, "正在连接服务器…");
+        SetState(ConnectionState.Connecting, NoticeCode.ConnectingServer);
         var settings = settingsStore.Load();
         if (!settings.Server.HasEndpointConfig)
-            throw new TransportException("未配置服务器地址或证书指纹。");
+            throw new TransportException(NoticeCode.NoEndpoint);
         if (!settings.Server.IsAuthorized || !identityProvider.IsAvailable(settings.IdentityKeyName))
-            throw new TransportException("设备尚未完成服务器授权。");
+            throw new TransportException(NoticeCode.ServerUnauthorized);
 
         await Task.Run(() => StagingSink.CleanupStale(settings.InboxPath), cancellationToken);
         var api = new ServerApiClient(settings.Server.ServerUrl, settings.Server.ServerSpkiSha256);
@@ -65,7 +65,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
             api.EventReceived -= OnServerEvent;
             api.ConnectionLost -= OnConnectionLost;
             await api.DisposeAsync();
-            SetState(ConnectionState.Error, "连接服务器失败");
+            SetState(ConnectionState.Error, NoticeCode.ServerConnectionFailed);
             throw;
         }
     }
@@ -84,7 +84,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
         }
         ConnectedPeer = null;
         PeerChanged?.Invoke(null);
-        SetState(ConnectionState.Disconnected, "已断开服务器连接");
+        SetState(ConnectionState.Disconnected, NoticeCode.ServerDisconnected);
     }
 
     public Task SendFilesAsync(IReadOnlyList<string> selectedPaths, CancellationToken cancellationToken)
@@ -115,10 +115,10 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
 
     private async Task SendPlanAsync(TransferPlan plan, CancellationToken cancellationToken)
     {
-        var api = _api ?? throw new TransportException("尚未连接到服务器。");
-        var settings = _settings ?? throw new TransportException("尚未连接到服务器。");
+        var api = _api ?? throw new TransportException(NoticeCode.NoServer);
+        var settings = _settings ?? throw new TransportException(NoticeCode.NoServer);
         if (!await _transferGate.WaitAsync(0, cancellationToken))
-            throw new TransportException("当前已有传输任务正在进行。");
+            throw new TransportException(NoticeCode.Busy);
 
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, _lifetime.Token);
         _activeTransferCts = linked;
@@ -129,10 +129,10 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
             .ToArray();
         var isMessage = plan.Manifest.Version == 2;
         var completedOk = false;
-        var completionMessage = "传输失败";
+        Notice completionMessage = NoticeCode.TransferFailed;
         try
         {
-            SetState(ConnectionState.Transferring, isMessage ? "准备发送文字…" : "准备发送文件…");
+            SetState(ConnectionState.Transferring, isMessage ? NoticeCode.PreparingText : NoticeCode.PreparingFiles);
             await api.SetRoleAsync("send", linked.Token);
             var peer = await WaitForReceiverPeerAsync(api, settings, linked.Token);
             ValidatePeerCertificate(peer, settings);
@@ -172,7 +172,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
                     Base64Url.Encode(CryptoCodec.Serialize(senderHandshake))),
                 linked.Token);
 
-            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, "等待对端建立加密通道…", 0, plan.Manifest.TotalBytes, 0, totalChunks));
+            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, NoticeCode.WaitingForChannel, 0, plan.Manifest.TotalBytes, 0, totalChunks));
             var transfer = await WaitForPeerHandshakeAsync(api, transferId, signal, linked.Token);
             var receiverHandshake = CryptoCodec.Deserialize<EndpointHandshake>(Base64Url.Decode(transfer.PeerHandshake!));
             CryptoCodec.ValidateHandshake(
@@ -184,7 +184,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
                 transferId,
                 Base64Url.Decode(settings.Server.RootPublicKey!));
             if (receiverHandshake.SessionNonce != senderHandshake.SessionNonce || receiverHandshake.NoncePrefix != senderHandshake.NoncePrefix)
-                throw new TransportException("对端握手参数不一致。");
+                throw new TransportException(NoticeCode.HandshakeMismatch);
 
             using var keys = CryptoCodec.DeriveTransferKeys(ephemeral, receiverHandshake, transferId, settings.Server.DeviceId!, peer.DeviceId);
             var manifestDoc = new ServerManifestDocument(plan.Manifest.Version, plan.Manifest.TopLevel, plan.Manifest.Entries);
@@ -207,7 +207,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
                 await api.PutChunkAsync(transferId, 0, encrypted, linked.Token);
                 completedBytes = plan.Manifest.TotalBytes;
                 completedChunks = 1;
-                ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, "已上传加密文字", completedBytes, plan.Manifest.TotalBytes, completedChunks, totalChunks));
+                ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, NoticeCode.TextUploaded, completedBytes, plan.Manifest.TotalBytes, completedChunks, totalChunks));
             }
             else
             {
@@ -231,7 +231,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
                         await api.PutChunkAsync(transferId, chunk.Index, encrypted, linked.Token);
                         completedBytes += plaintext.Length;
                         completedChunks++;
-                        ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, "正在加密并上传…", completedBytes, plan.Manifest.TotalBytes, completedChunks, totalChunks));
+                        ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, NoticeCode.Uploading, completedBytes, plan.Manifest.TotalBytes, completedChunks, totalChunks));
                     }
                     FilePlanner.VerifySourceUnchanged(input, file.Entry.Size);
                 }
@@ -243,28 +243,28 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
                 CryptoCodec.EncryptBlob(keys.Commit, CryptoCodec.Serialize(commit), CryptoCodec.BlobAad("commit", transferId)),
                 linked.Token);
 
-            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, "等待对端校验确认…", plan.Manifest.TotalBytes, plan.Manifest.TotalBytes, totalChunks, totalChunks));
+            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, NoticeCode.WaitingForVerification, plan.Manifest.TotalBytes, plan.Manifest.TotalBytes, totalChunks, totalChunks));
             await WaitForCompletedTerminalAsync(api.GetTransferAsync, transferId, signal, linked.Token);
 
             completedOk = true;
-            completionMessage = isMessage ? "文字已发送并被对端确认" : "发送完成";
+            completionMessage = isMessage ? NoticeCode.TextDelivered : NoticeCode.Sent;
             ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Send, completionMessage, plan.Manifest.TotalBytes, plan.Manifest.TotalBytes, totalChunks, totalChunks));
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested && transferId is not null && _terminalEvents.TryGetValue(transferId, out var terminal) && terminal != "transfer.completed")
         {
             var mapped = MapTerminalEvent(terminal);
-            completionMessage = mapped.Message;
+            completionMessage = mapped.Notice;
             throw mapped;
         }
         catch (OperationCanceledException)
         {
-            completionMessage = "传输已取消";
+            completionMessage = NoticeCode.TransferCancelled;
             if (transferId is not null) await TryDeleteTransferAsync(api, transferId);
             throw;
         }
         catch (Exception exception)
         {
-            completionMessage = exception.Message;
+            completionMessage = Notice.FromError(exception);
             if (transferId is not null && !_terminalEvents.ContainsKey(transferId))
                 await TryDeleteTransferAsync(api, transferId);
             throw;
@@ -345,7 +345,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
         ReceivedTextEvent? receivedTextEvent = null;
         var isMessage = false;
         var completedOk = false;
-        var completionMessage = "接收失败";
+        Notice completionMessage = NoticeCode.ReceiveFailed;
         try
         {
             TransferResponse transfer;
@@ -360,7 +360,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
                 isMessage = true;
                 return;
             }
-            SetState(ConnectionState.Transferring, "正在接收数据…");
+            SetState(ConnectionState.Transferring, NoticeCode.ReceivingData);
 
             var senderHandshake = CryptoCodec.Deserialize<EndpointHandshake>(Base64Url.Decode(transfer.Handshake));
             CryptoCodec.ValidateHandshake(
@@ -415,10 +415,10 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
                 var encryptedCommit = await PollEventDrivenAsync(transferId, signal, ct => api.GetCommitAsync(transferId, ct), linked.Token);
                 var commit = CryptoCodec.Deserialize<CommitDocument>(CryptoCodec.DecryptBlob(keys.Commit, encryptedCommit, CryptoCodec.BlobAad("commit", transferId)));
                 if (commit.Version != 2 || commit.TotalBytes != transfer.TotalBytes || commit.TotalChunks != transfer.TotalChunks)
-                    throw new TransportException("文字完整性校验失败。");
+                    throw new TransportException(NoticeCode.TextIntegrity);
                 await AcknowledgeWithSyncRetryAsync(api, transferId, linked.Token);
                 completedOk = true;
-                completionMessage = "已收到文字消息";
+                completionMessage = NoticeCode.ReceivedText;
                 receivedTextEvent = new ReceivedTextEvent(text, DateTimeOffset.Now, ConnectedPeer?.DeviceName ?? transfer.SenderDeviceId);
                 ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, completionMessage, transfer.TotalBytes, transfer.TotalBytes, 1, 1));
                 return;
@@ -431,7 +431,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
             TransferStarted?.Invoke(TransferDirection.Receive, transferId, items);
             sink = new StagingSink(settings.InboxPath, transferId);
             sink.PrepareDirectories(manifest.Entries);
-            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, "准备接收…", 0, transfer.TotalBytes, 0, transfer.TotalChunks));
+            ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, NoticeCode.PreparingDownload, 0, transfer.TotalBytes, 0, transfer.TotalChunks));
 
             long completedBytes = 0;
             var completedChunks = 0;
@@ -460,30 +460,30 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
                     await sink.WriteFileChunkAsync(entry, plaintext, part == 0, part == entry.ChunkCount - 1, linked.Token);
                     completedBytes += plaintext.Length;
                     completedChunks++;
-                    ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, "正在下载并解密…", completedBytes, transfer.TotalBytes, completedChunks, transfer.TotalChunks));
+                    ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, NoticeCode.Downloading, completedBytes, transfer.TotalBytes, completedChunks, transfer.TotalChunks));
                 }
             }
 
             var fileCommitBytes = await PollEventDrivenAsync(transferId, signal, ct => api.GetCommitAsync(transferId, ct), linked.Token);
             var fileCommit = CryptoCodec.Deserialize<CommitDocument>(CryptoCodec.DecryptBlob(keys.Commit, fileCommitBytes, CryptoCodec.BlobAad("commit", transferId)));
             if (fileCommit.Version != 2 || fileCommit.TotalBytes != transfer.TotalBytes || fileCommit.TotalChunks != transfer.TotalChunks || completedBytes != transfer.TotalBytes || completedChunks != transfer.TotalChunks)
-                throw new TransportException("文件完整性校验失败。");
+                throw new TransportException(NoticeCode.FileIntegrity);
 
             finalized = sink.FinalizeToInbox(manifest.TopLevel);
             await AcknowledgeWithSyncRetryAsync(api, transferId, linked.Token);
             completedOk = true;
-            completionMessage = "接收完成";
+            completionMessage = NoticeCode.Received;
             ProgressChanged?.Invoke(new TransferProgress(TransferDirection.Receive, completionMessage, transfer.TotalBytes, transfer.TotalBytes, transfer.TotalChunks, transfer.TotalChunks));
         }
         catch (OperationCanceledException)
         {
-            completionMessage = "接收已取消";
+            completionMessage = NoticeCode.ReceiveCancelled;
             sink?.Abort();
             await TryDeleteTransferAsync(api, transferId);
         }
         catch (Exception exception)
         {
-            completionMessage = exception.Message;
+            completionMessage = Notice.FromError(exception);
             sink?.Abort();
             await TryDeleteTransferAsync(api, transferId);
         }
@@ -517,7 +517,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
             if (peer is not null && string.Equals(peer.Role, "send", StringComparison.OrdinalIgnoreCase) &&
                 string.CompareOrdinal(settings.Server.DeviceId, peer.DeviceId) > 0)
             {
-                throw new TransportException("对端正在同时发送，已让步为接收方，请稍候。");
+                throw new TransportException(NoticeCode.SendConflict);
             }
             await Task.Delay(500, cancellationToken);
         }
@@ -647,7 +647,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
         _activeTransferCts?.Cancel();
         ConnectedPeer = null;
         PeerChanged?.Invoke(null);
-        SetState(ConnectionState.Error, "与服务器的连接已中断");
+        SetState(ConnectionState.Error, NoticeCode.ServerLost);
     }
 
     private async Task RefreshPeerAsync(CancellationToken cancellationToken)
@@ -660,8 +660,8 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
             UpdatePeer(peer);
             if (!IsTransferring)
             {
-                if (peer is null) SetState(ConnectionState.WaitingForPeer, "已连接服务器，等待对端上线…");
-                else SetState(ConnectionState.Connected, $"已连接对端：{peer.DeviceName}");
+                if (peer is null) SetState(ConnectionState.WaitingForPeer, NoticeCode.ServerWaiting);
+                else SetState(ConnectionState.Connected, new Notice(NoticeCode.ServerPeer, peer.DeviceName));
             }
         }
         catch { }
@@ -762,7 +762,7 @@ public sealed class ServerTransport(UnifiedSettingsStore settingsStore, IIdentit
         try { _activeTransferCts?.Cancel(); } catch { }
     }
 
-    private void SetState(ConnectionState state, string detail)
+    private void SetState(ConnectionState state, Notice detail)
     {
         State = state;
         StatusDetail = detail;

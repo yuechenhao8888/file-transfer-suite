@@ -1,6 +1,7 @@
 using System.ComponentModel;
-using System.Windows;
 using System.Windows.Input;
+using System.Windows;
+using FT.Windows.Localization;
 using FT.Windows.ViewModels;
 using Microsoft.Win32;
 
@@ -8,8 +9,6 @@ namespace FT.Windows;
 
 public partial class MainWindow : Window
 {
-    private const string AppName = "文件传输";
-    private const string AppSummary = "支持服务器、局域网与直连的跨设备文件及文字传输工具。";
     private const string AccentHex = "#1D63ED";
     private static readonly Version AppVersion = typeof(MainWindow).Assembly.GetName().Version ?? new Version(2, 0);
 
@@ -21,8 +20,16 @@ public partial class MainWindow : Window
     public MainWindow()
     {
         InitializeComponent();
-        Title = $"{AppName} {AboutDialog.FormatVersion(AppVersion)}";
+        UpdateTitle();
         DataContext = _viewModel;
+    }
+
+    private void UpdateTitle() => Title = $"{Loc.Current.AppName} {AboutDialog.FormatVersion(AppVersion)}";
+
+    private void ToggleLanguage_Click(object sender, RoutedEventArgs e)
+    {
+        _viewModel.ToggleLanguage();
+        UpdateTitle();
     }
 
     private async void Window_Loaded(object sender, RoutedEventArgs e)
@@ -51,7 +58,7 @@ public partial class MainWindow : Window
         _isAboutOpen = true;
         try
         {
-            AboutDialog.Show(this, AppName, AppVersion, AppSummary, licensesText: null, accentHex: AccentHex);
+            AboutDialog.Show(this, Loc.Current.AppName, AppVersion, Loc.Current.Summary, licensesText: null, accentHex: AccentHex);
         }
         finally
         {
@@ -63,7 +70,7 @@ public partial class MainWindow : Window
     {
         var dialog = new OpenFolderDialog
         {
-            Title = "选择统一收件目录",
+            Title = Loc.Current.ChooseInbox,
             InitialDirectory = _viewModel.Settings.InboxPath
         };
         if (dialog.ShowDialog(this) == true)
@@ -74,7 +81,7 @@ public partial class MainWindow : Window
     {
         var dialog = new OpenFileDialog
         {
-            Title = "选择要发送的文件",
+            Title = Loc.Current.ChooseFiles,
             Multiselect = true
         };
         if (dialog.ShowDialog(this) == true)
@@ -85,7 +92,7 @@ public partial class MainWindow : Window
     {
         var dialog = new OpenFolderDialog
         {
-            Title = "选择要发送的文件夹",
+            Title = Loc.Current.ChooseFolder,
             Multiselect = true
         };
         if (dialog.ShowDialog(this) == true)

@@ -58,7 +58,7 @@ internal static class DirectProtocol
 
     public static async Task WriteChunkAsync(Stream stream, int index, byte[] data, CancellationToken cancellationToken)
     {
-        if (data.Length + 4 > MaxFrameLength) throw new TransportException("Wi-Fi Direct 数据块超出单帧上限。");
+        if (data.Length + 4 > MaxFrameLength) throw new TransportException(NoticeCode.DirectChunk);
         var header = new byte[9];
         header[0] = (byte)DirectFrameType.Chunk;
         BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(1), data.Length + 4);
@@ -69,7 +69,7 @@ internal static class DirectProtocol
 
     public static async Task WriteFrameAsync(Stream stream, DirectFrameType type, byte[] payload, CancellationToken cancellationToken)
     {
-        if (payload.Length > MaxFrameLength) throw new TransportException("Wi-Fi Direct 数据帧过大。");
+        if (payload.Length > MaxFrameLength) throw new TransportException(NoticeCode.DirectLarge);
         var header = new byte[5];
         header[0] = (byte)type;
         BinaryPrimitives.WriteInt32BigEndian(header.AsSpan(1), payload.Length);
@@ -82,12 +82,12 @@ internal static class DirectProtocol
         var header = new byte[5];
         await stream.ReadExactlyAsync(header, cancellationToken);
         var length = BinaryPrimitives.ReadInt32BigEndian(header.AsSpan(1));
-        if (length < 0 || length > MaxFrameLength) throw new TransportException("Wi-Fi Direct 数据帧无效。");
+        if (length < 0 || length > MaxFrameLength) throw new TransportException(NoticeCode.DirectFrame);
         var payload = new byte[length];
         await stream.ReadExactlyAsync(payload, cancellationToken);
         return new((DirectFrameType)header[0], payload);
     }
 
     public static T Deserialize<T>(byte[] payload) =>
-        JsonSerializer.Deserialize<T>(payload, JsonOptions) ?? throw new TransportException("Wi-Fi Direct 控制消息无效。");
+        JsonSerializer.Deserialize<T>(payload, JsonOptions) ?? throw new TransportException(NoticeCode.DirectMessage);
 }

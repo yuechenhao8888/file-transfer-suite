@@ -63,7 +63,7 @@ public static class FilePlanner
             }
             else
             {
-                throw new FileNotFoundException($"找不到所选项目：{path}", path);
+                throw new FileNotFoundException($"找不到所选项目：{path}", path) { Data = { [typeof(Notice)] = new Notice(NoticeCode.MissingItem, path) } };
             }
         }
 
@@ -203,11 +203,11 @@ public static class FilePlanner
     {
         var value = path.Replace('\\', '/');
         if (string.IsNullOrWhiteSpace(value) || value.StartsWith('/') || value.EndsWith('/') || Path.IsPathRooted(value))
-            throw new InvalidDataException($"文件路径无效：{path}");
+            throw new InvalidDataException($"文件路径无效：{path}") { Data = { [typeof(Notice)] = new Notice(NoticeCode.InvalidPath, path) } };
         var parts = value.Split('/');
         var invalidChars = Path.GetInvalidFileNameChars();
         if (parts.Any(part => part.Length == 0 || part is "." or ".." || part.IndexOfAny(invalidChars) >= 0))
-            throw new InvalidDataException($"文件路径包含非法段：{path}");
+            throw new InvalidDataException($"文件路径包含非法段：{path}") { Data = { [typeof(Notice)] = new Notice(NoticeCode.InvalidSegment, path) } };
         return string.Join('/', parts);
     }
 
@@ -238,7 +238,7 @@ public static class FilePlanner
     private static void EnsureRegular(FileSystemInfo item)
     {
         if ((item.Attributes & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidOperationException($"不允许传输符号链接或重解析点：{item.FullName}");
+            throw new InvalidOperationException($"不允许传输符号链接或重解析点：{item.FullName}") { Data = { [typeof(Notice)] = new Notice(NoticeCode.ReparsePoint, item.FullName) } };
     }
 
     private static void AddEntry(
@@ -250,6 +250,6 @@ public static class FilePlanner
         DateTimeOffset modified)
     {
         if (!entries.TryAdd(path, (type, source, size, modified)))
-            throw new InvalidOperationException($"所选项目产生了重复路径：{path}");
+            throw new InvalidOperationException($"所选项目产生了重复路径：{path}") { Data = { [typeof(Notice)] = new Notice(NoticeCode.DuplicatePath, path) } };
     }
 }

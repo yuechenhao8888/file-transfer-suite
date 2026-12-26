@@ -52,7 +52,7 @@ public sealed class ServerApiClient : IAsyncDisposable
     public async Task<SessionResponse> ConnectAsync(AppSettings settings, IIdentityKeyProvider identity, CancellationToken cancellationToken)
     {
         if (!settings.Server.IsAuthorized || string.IsNullOrWhiteSpace(settings.IdentityKeyName))
-            throw new TransportException("设备尚未完成服务器授权。");
+            throw new TransportException(NoticeCode.ServerUnauthorized);
         var challenge = await PostAsync<ChallengeRequest, ChallengeResponse>(
             "api/v1/sessions/challenge",
             new ChallengeRequest(settings.Server.DeviceId!),
@@ -208,7 +208,7 @@ public sealed class ServerApiClient : IAsyncDisposable
                 result = await socket.ReceiveAsync(buffer, cancellationToken);
                 if (result.MessageType == WebSocketMessageType.Close) return;
                 await stream.WriteAsync(buffer.AsMemory(0, result.Count), cancellationToken);
-                if (stream.Length > 65536) throw new TransportException("服务器事件数据过大。");
+                if (stream.Length > 65536) throw new TransportException(NoticeCode.EventTooLarge);
             } while (!result.EndOfMessage);
             var message = JsonSerializer.Deserialize<ServerEventMessage>(stream.ToArray(), JsonOptions);
             if (message is not null) EventReceived?.Invoke(message);
@@ -246,7 +246,7 @@ public sealed class ServerApiClient : IAsyncDisposable
 
     private HttpRequestMessage Authorized(HttpMethod method, string path)
     {
-        var token = _accessToken ?? throw new TransportException("尚未连接到服务器。");
+        var token = _accessToken ?? throw new TransportException(NoticeCode.NoServer);
         var request = new HttpRequestMessage(method, path);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return request;
@@ -340,7 +340,7 @@ public sealed class ServerApiClient : IAsyncDisposable
     {
         await EnsureSuccessAsync(response, cancellationToken);
         try { return await response.Content.ReadFromJsonAsync<T>(JsonOptions, cancellationToken) ?? throw new JsonException(); }
-        catch (JsonException exception) { throw new TransportException("服务器返回的数据格式无效。", exception); }
+        catch (JsonException exception) { throw new TransportException(NoticeCode.InvalidResponse, exception); }
     }
 
     private static async Task EnsureSuccessAsync(HttpResponseMessage response, CancellationToken cancellationToken)
@@ -355,7 +355,7 @@ public sealed class ServerApiClient : IAsyncDisposable
     private static string SafeSegment(string value) =>
         value.Length > 0 && value.All(character => char.IsAsciiLetterOrDigit(character) || character is '-' or '_')
             ? value
-            : throw new TransportException("请求标识符无效。");
+            : throw new TransportException(NoticeCode.BadId);
 
     public async ValueTask DisposeAsync()
     {
