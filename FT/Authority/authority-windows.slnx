@@ -1,4 +1,0 @@
-<Solution>
-  <Project Path="library/server-transfer-authority-library.csproj" />
-  <Project Path="app/server-transfer-authority.csproj" />
-</Solution>
