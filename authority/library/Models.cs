@@ -29,11 +29,13 @@ public sealed record AuthorizedDevice(
     DateTimeOffset IssuedAt)
 {
     public string IssuedText => IssuedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss");
-    public string StatusText => Status switch { "online" => "在线", "offline" => "离线", "revoked" => "已撤销", _ => Status };
 }
 
 public sealed record SignedDeviceCertificate(byte[] Certificate, byte[] RootSignature, ulong Serial, DateTimeOffset IssuedAt);
 
 public sealed record SshResult(string StandardOutput, string StandardError, int ExitCode);
 
-public sealed class AuthorityException(string message, Exception? innerException = null) : Exception(message, innerException);
+public sealed class AuthorityException(string message, string englishMessage, Exception? innerException = null) : Exception(message, innerException)
+{
+    public string EnglishMessage { get; } = englishMessage;
+}

@@ -22,7 +22,7 @@ public sealed class AuthorityCoordinator(
 
     public async Task InitializeAsync(CancellationToken cancellationToken)
     {
-        if (HasRootKey) throw new AuthorityException("授权根已经初始化。");
+        if (HasRootKey) throw new AuthorityException("授权根已经初始化。", "The root key is already initialized.");
         var staged = HasPendingRoot ? Settings.PendingRootKeyName! : cng.CreateStagedKey();
         Settings.PendingRootKeyName = staged;
         settingsStore.Save(Settings);
@@ -52,7 +52,7 @@ public sealed class AuthorityCoordinator(
 
     public async Task ApproveAsync(PendingEnrollment enrollment, CancellationToken cancellationToken)
     {
-        if (!HasRootKey) throw new AuthorityException("请先初始化授权根。");
+        if (!HasRootKey) throw new AuthorityException("请先初始化授权根。", "Initialize the root key first.");
         var certificate = cng.SignDevice(Settings.RootKeyName!, enrollment);
         await ssh.ApproveAsync(Settings, enrollment.EnrollmentId, certificate, cancellationToken);
     }
@@ -60,7 +60,7 @@ public sealed class AuthorityCoordinator(
     public Task RenameAsync(AuthorizedDevice device, string name, CancellationToken cancellationToken)
     {
         name = name.Trim();
-        if (name.Length is < 1 or > 100 || name.Any(char.IsControl)) throw new AuthorityException("设备名称无效。");
+        if (name.Length is < 1 or > 100 || name.Any(char.IsControl)) throw new AuthorityException("设备名称无效。", "Invalid device name.");
         return ssh.RenameAsync(Settings, device.DeviceId, name, cancellationToken);
     }
 
@@ -68,7 +68,7 @@ public sealed class AuthorityCoordinator(
 
     public Task DeleteAsync(AuthorizedDevice device, CancellationToken cancellationToken)
     {
-        if (device.Status != "revoked") throw new AuthorityException("请先撤销设备，再执行永久删除。");
+        if (device.Status != "revoked") throw new AuthorityException("请先撤销设备，再执行永久删除。", "Revoke access before permanently deleting the device.");
         return ssh.DeleteAsync(Settings, device.DeviceId, cancellationToken);
     }
 }

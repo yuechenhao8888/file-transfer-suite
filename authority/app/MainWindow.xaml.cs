@@ -23,8 +23,10 @@ public partial class MainWindow : Window
         await _viewModel.InitializeViewAsync();
     }
 
+    private void ToggleLanguage(object sender, RoutedEventArgs e) => _viewModel.ToggleLanguage();
+
     private static bool Confirm(string message) =>
-        MessageBox.Show(message, "文件传输授权台", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+        MessageBox.Show(message, Loc.Current.Title, MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
 
     private void OnClosing(object? sender, CancelEventArgs e) => _viewModel.Dispose();
 }

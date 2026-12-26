@@ -38,7 +38,7 @@ public sealed class CngAuthority
         ValidateP256(publicKey);
         var expectedDeviceId = Convert.ToHexString(SHA256.HashData(publicKey).AsSpan(0, 16)).ToLowerInvariant();
         if (!string.Equals(expectedDeviceId, enrollment.DeviceId, StringComparison.Ordinal))
-            throw new AuthorityException("待授权设备的身份信息不一致。");
+            throw new AuthorityException("待授权设备的身份信息不一致。", "The requesting device's identity details do not match.");
 
         var issuedAt = DateTimeOffset.UtcNow;
         var serialBytes = RandomNumberGenerator.GetBytes(8);
@@ -63,7 +63,7 @@ public sealed class CngAuthority
     private static CngKey Open(string keyName)
     {
         try { return CngKey.Open(keyName, Provider, CngKeyOpenOptions.UserKey); }
-        catch (CryptographicException exception) { throw new AuthorityException("无法打开授权根密钥。", exception); }
+        catch (CryptographicException exception) { throw new AuthorityException("无法打开授权根密钥。", "Cannot open the root key.", exception); }
     }
 
     private static byte[] EncodeCertificate(ulong serial, byte[] deviceId, DateTimeOffset issuedAt, byte[] publicKey)
@@ -88,6 +88,6 @@ public sealed class CngAuthority
             ecdsa.ImportSubjectPublicKeyInfo(publicKey, out var read);
             if (read != publicKey.Length || ecdsa.KeySize != 256) throw new CryptographicException();
         }
-        catch (CryptographicException exception) { throw new AuthorityException("待授权设备公钥无效。", exception); }
+        catch (CryptographicException exception) { throw new AuthorityException("待授权设备公钥无效。", "The requesting device's public key is invalid.", exception); }
     }
 }

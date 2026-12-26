@@ -1,8 +1,9 @@
 <Window x:Class="ServerTransfer.Authority.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:local="clr-namespace:ServerTransfer.Authority.App"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Icon="Assets/Logo.ico"
-        Title="文件传输授权台"
+        Title="{Binding Title, Source={x:Static local:Loc.Current}}"
         Width="1020" Height="680" MinWidth="860" MinHeight="580"
         Background="{StaticResource CanvasBrush}"
         FontFamily="Microsoft YaHei UI, Segoe UI"
@@ -22,9 +23,9 @@
                     <Image Source="Assets/Logo.ico" Width="28" Height="28" Margin="0,0,10,0"
                            RenderOptions.BitmapScalingMode="HighQuality" />
                     <StackPanel VerticalAlignment="Center">
-                        <TextBlock Text="文件传输授权台" FontSize="15" FontWeight="SemiBold"
+                        <TextBlock Text="{Binding Title, Source={x:Static local:Loc.Current}}" FontSize="15" FontWeight="SemiBold"
                                    Foreground="{StaticResource TextPrimaryBrush}" />
-                        <TextBlock Text="离线根证书管理" FontSize="11.5"
+                        <TextBlock Text="{Binding Subtitle, Source={x:Static local:Loc.Current}}" FontSize="11.5"
                                    Foreground="{StaticResource TextSecondaryBrush}" Margin="0,1,0,0" />
                     </StackPanel>
                 </StackPanel>
@@ -52,13 +53,13 @@
                             <TextBlock FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
-                                        <Setter Property="Text" Value="授权根未初始化" />
+                                        <Setter Property="Text" Value="{Binding RootMissing, Source={x:Static local:Loc.Current}}" />
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding IsRootReady}" Value="True">
-                                                <Setter Property="Text" Value="授权根已就绪" />
+                                                <Setter Property="Text" Value="{Binding RootReady, Source={x:Static local:Loc.Current}}" />
                                             </DataTrigger>
                                             <DataTrigger Binding="{Binding IsRootPending}" Value="True">
-                                                <Setter Property="Text" Value="授权根待重试" />
+                                                <Setter Property="Text" Value="{Binding RootPending, Source={x:Static local:Loc.Current}}" />
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
@@ -71,6 +72,9 @@
                     </StackPanel>
                 </Border>
 
+                <Button DockPanel.Dock="Bottom" Content="{Binding SwitchLanguage, Source={x:Static local:Loc.Current}}" Click="ToggleLanguage"
+                        Style="{StaticResource SecondaryButton}" Margin="0,0,0,12" />
+
                 <StackPanel>
                     <RadioButton GroupName="Nav" IsChecked="{Binding IsEnrollmentsTab}" Style="{StaticResource NavRadioButton}">
                         <Grid Width="172">
@@ -78,7 +82,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="待授权申请" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding Requests, Source={x:Static local:Loc.Current}}" VerticalAlignment="Center" />
                             <Border Grid.Column="1" Background="{StaticResource AccentBrush}" CornerRadius="9"
                                     Padding="7,1" VerticalAlignment="Center">
                                 <Border.Style>
@@ -102,7 +106,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="已授权设备" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding Devices, Source={x:Static local:Loc.Current}}" VerticalAlignment="Center" />
                             <Border Grid.Column="1" Background="#FFE2E8F0" CornerRadius="9"
                                     Padding="7,1" VerticalAlignment="Center">
                                 <Border.Style>
@@ -127,7 +131,7 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
-                            <TextBlock Text="连接与根密钥" VerticalAlignment="Center" />
+                            <TextBlock Text="{Binding Settings, Source={x:Static local:Loc.Current}}" VerticalAlignment="Center" />
                             <Ellipse Grid.Column="1" Width="7" Height="7" Fill="#FFF59E0B" VerticalAlignment="Center">
                                 <Ellipse.Style>
                                     <Style TargetType="Ellipse">
@@ -162,13 +166,13 @@
                     <TextBlock FontSize="22" FontWeight="SemiBold" Foreground="{StaticResource TextPrimaryBrush}">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
-                                <Setter Property="Text" Value="待授权申请" />
+                                <Setter Property="Text" Value="{Binding Requests, Source={x:Static local:Loc.Current}}" />
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding IsDevicesTab}" Value="True">
-                                        <Setter Property="Text" Value="已授权设备" />
+                                        <Setter Property="Text" Value="{Binding Devices, Source={x:Static local:Loc.Current}}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding IsSettingsTab}" Value="True">
-                                        <Setter Property="Text" Value="连接与根密钥" />
+                                        <Setter Property="Text" Value="{Binding Settings, Source={x:Static local:Loc.Current}}" />
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
@@ -177,13 +181,13 @@
                     <TextBlock FontSize="12.5" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,4,0,0">
                         <TextBlock.Style>
                             <Style TargetType="TextBlock">
-                                <Setter Property="Text" Value="核对六位核对码、设备 ID 与公钥指纹一致后，再批准入网" />
+                                <Setter Property="Text" Value="{Binding RequestHint, Source={x:Static local:Loc.Current}}" />
                                 <Style.Triggers>
                                     <DataTrigger Binding="{Binding IsDevicesTab}" Value="True">
-                                        <Setter Property="Text" Value="管理已签发设备名称；撤销后可执行永久删除" />
+                                        <Setter Property="Text" Value="{Binding DeviceHint, Source={x:Static local:Loc.Current}}" />
                                     </DataTrigger>
                                     <DataTrigger Binding="{Binding IsSettingsTab}" Value="True">
-                                        <Setter Property="Text" Value="连接参数仅保存在本机，根私钥锁死在 Windows CNG 中不可导出" />
+                                        <Setter Property="Text" Value="{Binding SettingsHint, Source={x:Static local:Loc.Current}}" />
                                     </DataTrigger>
                                 </Style.Triggers>
                             </Style>
@@ -193,12 +197,12 @@
 
                 <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                     <StackPanel Orientation="Horizontal" Visibility="{Binding IsEnrollmentsTab, Converter={StaticResource BoolToVisibility}}">
-                        <Button Content="开放注册 10 分钟" Command="{Binding OpenEnrollmentCommand}"
+                        <Button Content="{Binding OpenEnrollment, Source={x:Static local:Loc.Current}}" Command="{Binding OpenEnrollmentCommand}"
                                 Style="{StaticResource PrimaryButton}" Margin="0,0,8,0" />
-                        <Button Content="关闭注册" Command="{Binding CloseEnrollmentCommand}"
+                        <Button Content="{Binding CloseEnrollment, Source={x:Static local:Loc.Current}}" Command="{Binding CloseEnrollmentCommand}"
                                 Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" />
                     </StackPanel>
-                    <Button Content="刷新" Command="{Binding RefreshCommand}" Style="{StaticResource SecondaryButton}" />
+                    <Button Content="{Binding Refresh, Source={x:Static local:Loc.Current}}" Command="{Binding RefreshCommand}" Style="{StaticResource SecondaryButton}" />
                 </StackPanel>
             </Grid>
 
@@ -229,21 +233,21 @@
                                 <TextBlock Text="+" FontSize="24" FontWeight="Light" Foreground="{StaticResource AccentBrush}"
                                            HorizontalAlignment="Center" VerticalAlignment="Center" Margin="0,-2,0,0" />
                             </Border>
-                            <TextBlock Text="暂无待授权申请" Style="{StaticResource EmptyHeading}" Margin="0,0,0,6" />
+                            <TextBlock Text="{Binding NoRequests, Source={x:Static local:Loc.Current}}" Style="{StaticResource EmptyHeading}" Margin="0,0,0,6" />
                             <TextBlock FontSize="13" Foreground="{StaticResource TextSecondaryBrush}"
                                        TextAlignment="Center" TextWrapping="Wrap" Margin="0,0,0,18">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
-                                        <Setter Property="Text" Value="点击右上角“开放注册 10 分钟”，在客户端发起申请后点击刷新即可看到待批准设备。" />
+                                        <Setter Property="Text" Value="{Binding RequestHelp, Source={x:Static local:Loc.Current}}" />
                                         <Style.Triggers>
                                             <DataTrigger Binding="{Binding HasConnectionConfigured}" Value="False">
-                                                <Setter Property="Text" Value="尚未配置服务器 SSH 连接，请先前往“连接与根密钥”完成配置。" />
+                                                <Setter Property="Text" Value="{Binding SetupHelp, Source={x:Static local:Loc.Current}}" />
                                             </DataTrigger>
                                         </Style.Triggers>
                                     </Style>
                                 </TextBlock.Style>
                             </TextBlock>
-                            <Button Content="前往设置" Command="{Binding GoToSettingsCommand}"
+                            <Button Content="{Binding GoToSettings, Source={x:Static local:Loc.Current}}" Command="{Binding GoToSettingsCommand}"
                                     HorizontalAlignment="Center">
                                 <Button.Style>
                                     <Style TargetType="Button" BasedOn="{StaticResource PrimaryButton}">
@@ -288,8 +292,10 @@
                                                         <TextBlock Text="{Binding ComparisonCodeDisplay}" FontSize="16" FontWeight="Bold"
                                                                    FontFamily="Consolas, Segoe UI" Foreground="{StaticResource AccentBrush}" />
                                                     </Border>
-                                                    <TextBlock Text="{Binding ExpiresText, StringFormat=有效期至 {0}}" FontSize="11.5"
-                                                               Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" Margin="12,0,0,0" />
+                                                    <TextBlock FontSize="11.5"
+                                                               Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" Margin="12,0,0,0">
+                                                        <Run Text="{Binding Expires, Mode=OneWay, Source={x:Static local:Loc.Current}}"/><Run Text="{Binding ExpiresText, Mode=OneWay}"/>
+                                                    </TextBlock>
                                                 </StackPanel>
                                                 <Grid>
                                                     <Grid.ColumnDefinitions>
@@ -301,15 +307,15 @@
                                                         <RowDefinition Height="Auto" />
                                                         <RowDefinition Height="Auto" />
                                                     </Grid.RowDefinitions>
-                                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="设备 ID" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                                    <TextBlock Grid.Row="0" Grid.Column="0" Text="{Binding DeviceId, Source={x:Static local:Loc.Current}}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
                                                     <TextBlock Grid.Row="0" Grid.Column="1" Text="{Binding DeviceId}" FontSize="12" FontFamily="Consolas" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,4" />
-                                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="申请编号" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
+                                                    <TextBlock Grid.Row="1" Grid.Column="0" Text="{Binding RequestId, Source={x:Static local:Loc.Current}}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" Margin="0,0,0,4" />
                                                     <TextBlock Grid.Row="1" Grid.Column="1" Text="{Binding EnrollmentId}" FontSize="12" FontFamily="Consolas" Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,4" />
-                                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="公钥指纹" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" />
+                                                    <TextBlock Grid.Row="2" Grid.Column="0" Text="{Binding Fingerprint, Source={x:Static local:Loc.Current}}" FontSize="12" Foreground="{StaticResource TextSecondaryBrush}" />
                                                     <TextBlock Grid.Row="2" Grid.Column="1" Text="{Binding PublicKeyFingerprint}" FontSize="11.5" FontFamily="Consolas" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" />
                                                 </Grid>
                                             </StackPanel>
-                                            <Button Grid.Column="1" Content="批准授权" VerticalAlignment="Center" Margin="18,0,0,0"
+                                            <Button Grid.Column="1" Content="{Binding Approve, Source={x:Static local:Loc.Current}}" VerticalAlignment="Center" Margin="18,0,0,0"
                                                     Style="{StaticResource PrimaryButton}"
                                                     Command="{Binding DataContext.ApproveItemCommand, RelativeSource={RelativeSource AncestorType=Window}}"
                                                     CommandParameter="{Binding}" />
@@ -339,9 +345,9 @@
                             </Style>
                         </Border.Style>
                         <StackPanel HorizontalAlignment="Center" MaxWidth="380">
-                            <TextBlock Text="暂无已授权设备" FontSize="15.5" FontWeight="SemiBold"
+                            <TextBlock Text="{Binding NoDevices, Source={x:Static local:Loc.Current}}" FontSize="15.5" FontWeight="SemiBold"
                                        Foreground="{StaticResource TextPrimaryBrush}" HorizontalAlignment="Center" Margin="0,0,0,6" />
-                            <TextBlock Text="批准新设备后，设备会在此处显示实时在线状态与授权记录。" FontSize="13"
+                            <TextBlock Text="{Binding DevicesHelp, Source={x:Static local:Loc.Current}}" FontSize="13"
                                        Foreground="{StaticResource TextSecondaryBrush}" TextAlignment="Center" TextWrapping="Wrap" />
                         </StackPanel>
                     </Border>
@@ -385,15 +391,21 @@
                                                         </Style.Triggers>
                                                     </Style>
                                                 </Border.Style>
-                                                <TextBlock Text="{Binding StatusText}" FontSize="11.5" FontWeight="SemiBold">
+                                                <TextBlock FontSize="11.5" FontWeight="SemiBold">
                                                     <TextBlock.Style>
                                                         <Style TargetType="TextBlock">
+                                                            <Setter Property="Text" Value="{Binding Status}" />
                                                             <Setter Property="Foreground" Value="{StaticResource TextSecondaryBrush}" />
                                                             <Style.Triggers>
                                                                 <DataTrigger Binding="{Binding Status}" Value="online">
+                                                                    <Setter Property="Text" Value="{Binding Online, Source={x:Static local:Loc.Current}}" />
                                                                     <Setter Property="Foreground" Value="{StaticResource SuccessBrush}" />
                                                                 </DataTrigger>
+                                                                <DataTrigger Binding="{Binding Status}" Value="offline">
+                                                                    <Setter Property="Text" Value="{Binding Offline, Source={x:Static local:Loc.Current}}" />
+                                                                </DataTrigger>
                                                                 <DataTrigger Binding="{Binding Status}" Value="revoked">
+                                                                    <Setter Property="Text" Value="{Binding Revoked, Source={x:Static local:Loc.Current}}" />
                                                                     <Setter Property="Foreground" Value="{StaticResource DangerBrush}" />
                                                                 </DataTrigger>
                                                             </Style.Triggers>
@@ -406,7 +418,7 @@
                                                    Foreground="{StaticResource TextSecondaryBrush}" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center" HorizontalAlignment="Right">
-                                        <TextBlock Text="授权时间" FontSize="11" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Right" />
+                                        <TextBlock Text="{Binding Issued, Source={x:Static local:Loc.Current}}" FontSize="11" Foreground="{StaticResource TextMutedBrush}" HorizontalAlignment="Right" />
                                         <TextBlock Text="{Binding IssuedText}" FontSize="12.5" Foreground="{StaticResource TextSecondaryBrush}"
                                                    HorizontalAlignment="Right" Margin="0,2,0,0" />
                                     </StackPanel>
@@ -417,7 +429,7 @@
 
                     <Border Grid.Row="1" Style="{StaticResource CardBorder}" Padding="16,12" Margin="0,12,0,0">
                         <Grid>
-                            <TextBlock Text="选择上方任意设备以改名、撤销或删除" FontSize="13"
+                            <TextBlock Text="{Binding SelectDevice, Source={x:Static local:Loc.Current}}" FontSize="13"
                                        Foreground="{StaticResource TextSecondaryBrush}" VerticalAlignment="Center">
                                 <TextBlock.Style>
                                     <Style TargetType="TextBlock">
@@ -439,15 +451,15 @@
                                     <ColumnDefinition Width="Auto" />
                                     <ColumnDefinition Width="Auto" />
                                 </Grid.ColumnDefinitions>
-                                <TextBlock Text="设备名称" FontSize="13" FontWeight="Medium"
+                                <TextBlock Text="{Binding DeviceName, Source={x:Static local:Loc.Current}}" FontSize="13" FontWeight="Medium"
                                            Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" Margin="0,0,10,0" />
                                 <TextBox Grid.Column="1" Text="{Binding NewDeviceName, UpdateSourceTrigger=PropertyChanged}"
                                          MaxLength="100" Style="{StaticResource ModernTextBox}" Margin="0,0,10,0" />
-                                <Button Grid.Column="2" Content="保存名称" Command="{Binding RenameCommand}"
+                                <Button Grid.Column="2" Content="{Binding SaveName, Source={x:Static local:Loc.Current}}" Command="{Binding RenameCommand}"
                                         Style="{StaticResource SecondaryButton}" Margin="0,0,8,0" />
-                                <Button Grid.Column="3" Content="撤销设备" Command="{Binding RevokeCommand}"
+                                <Button Grid.Column="3" Content="{Binding Revoke, Source={x:Static local:Loc.Current}}" Command="{Binding RevokeCommand}"
                                         Style="{StaticResource DangerButton}" Margin="0,0,8,0" />
-                                <Button Grid.Column="4" Content="永久删除" Command="{Binding DeleteCommand}"
+                                <Button Grid.Column="4" Content="{Binding Delete, Source={x:Static local:Loc.Current}}" Command="{Binding DeleteCommand}"
                                         Style="{StaticResource DangerButton}" />
                             </Grid>
                         </Grid>
@@ -459,9 +471,9 @@
                     <StackPanel MaxWidth="700" HorizontalAlignment="Left">
                         <Border Style="{StaticResource CardBorder}" Padding="24,22" Margin="0,0,0,16">
                             <StackPanel>
-                                <TextBlock Text="SSH 服务器连接" FontSize="16" FontWeight="SemiBold"
+                                <TextBlock Text="{Binding SshConnection, Source={x:Static local:Loc.Current}}" FontSize="16" FontWeight="SemiBold"
                                            Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,4" />
-                                <TextBlock Text="通过系统 OpenSSH 调用远端管理程序；所有个性化参数仅保存在当前 Windows 用户的本地配置中。"
+                                <TextBlock Text="{Binding SshHelp, Source={x:Static local:Loc.Current}}"
                                            FontSize="12.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,18" />
 
                                 <Grid Margin="0,0,0,14">
@@ -472,7 +484,7 @@
                                     </Grid.ColumnDefinitions>
 
                                     <StackPanel Grid.Column="0">
-                                        <TextBlock Text="SSH 地址" FontSize="12.5" FontWeight="Medium"
+                                        <TextBlock Text="{Binding SshTarget, Source={x:Static local:Loc.Current}}" FontSize="12.5" FontWeight="Medium"
                                                    Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,6" />
                                         <Grid>
                                             <TextBox x:Name="SshTargetInput" Text="{Binding SshTarget, UpdateSourceTrigger=PropertyChanged}"
@@ -494,7 +506,7 @@
                                     </StackPanel>
 
                                     <StackPanel Grid.Column="2">
-                                        <TextBlock Text="SSH 端口（1-65535）" FontSize="12.5" FontWeight="Medium"
+                                        <TextBlock Text="{Binding SshPort, Source={x:Static local:Loc.Current}}" FontSize="12.5" FontWeight="Medium"
                                                    Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,6" />
                                         <Grid>
                                             <TextBox x:Name="SshPortInput" Text="{Binding SshPortText, UpdateSourceTrigger=PropertyChanged}"
@@ -516,15 +528,15 @@
                                     </StackPanel>
                                 </Grid>
 
-                                <TextBlock Text="服务器管理程序路径" FontSize="12.5" FontWeight="Medium"
+                                <TextBlock Text="{Binding AdminPath, Source={x:Static local:Loc.Current}}" FontSize="12.5" FontWeight="Medium"
                                            Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,6" />
                                 <TextBox Text="{Binding RemoteAdminPath, UpdateSourceTrigger=PropertyChanged}"
                                          Style="{StaticResource ModernTextBox}" Margin="0,0,0,18" />
 
                                 <StackPanel Orientation="Horizontal">
-                                    <Button Content="保存连接设置" Command="{Binding SaveSettingsCommand}"
+                                    <Button Content="{Binding SaveSettings, Source={x:Static local:Loc.Current}}" Command="{Binding SaveSettingsCommand}"
                                             Style="{StaticResource PrimaryButton}" />
-                                    <TextBlock Text="默认端口 22，留空自动使用 22" FontSize="12"
+                                    <TextBlock Text="{Binding DefaultPort, Source={x:Static local:Loc.Current}}" FontSize="12"
                                                Foreground="{StaticResource TextMutedBrush}" VerticalAlignment="Center" Margin="14,0,0,0" />
                                 </StackPanel>
                             </StackPanel>
@@ -532,7 +544,7 @@
 
                         <Border Style="{StaticResource CardBorder}" Padding="24,22">
                             <StackPanel>
-                                <TextBlock Text="本机授权根密钥" FontSize="16" FontWeight="SemiBold"
+                                <TextBlock Text="{Binding RootKey, Source={x:Static local:Loc.Current}}" FontSize="16" FontWeight="SemiBold"
                                            Foreground="{StaticResource TextPrimaryBrush}" Margin="0,0,0,12" />
 
                                 <Border CornerRadius="8" Padding="12,10" Margin="0,0,0,14">
@@ -570,13 +582,13 @@
                                     </TextBlock>
                                 </Border>
 
-                                <TextBlock Text="根私钥生成在当前 Windows 用户的 CNG 密钥库中且不可导出；SSH 认证由系统 ssh.exe 处理。全量重置仅需可用 SSH 连接，无需旧授权根，但会使全部旧设备失效。"
+                                <TextBlock Text="{Binding RootHelp, Source={x:Static local:Loc.Current}}"
                                            FontSize="12.5" Foreground="{StaticResource TextSecondaryBrush}" TextWrapping="Wrap" Margin="0,0,0,18" />
 
                                 <StackPanel Orientation="Horizontal">
-                                    <Button Content="初始化授权根" Command="{Binding InitializeRootCommand}"
+                                    <Button Content="{Binding InitializeRoot, Source={x:Static local:Loc.Current}}" Command="{Binding InitializeRootCommand}"
                                             Style="{StaticResource PrimaryButton}" Margin="0,0,10,0" />
-                                    <Button Content="全量重置（SSH）" Command="{Binding ResetRootCommand}"
+                                    <Button Content="{Binding ResetRoot, Source={x:Static local:Loc.Current}}" Command="{Binding ResetRootCommand}"
                                             Style="{StaticResource DangerButton}" />
                                 </StackPanel>
                             </StackPanel>

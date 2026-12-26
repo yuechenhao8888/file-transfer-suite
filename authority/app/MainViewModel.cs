@@ -13,8 +13,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private bool _busy;
     private bool _statusIsError;
     private int _selectedTabIndex;
-    private string _statusMessage = "准备就绪";
-    private PendingEnrollment? _selectedEnrollment;
+    private (string Zh, string En) _status = ("准备就绪", "Ready");
     private AuthorizedDevice? _selectedDevice;
     private string _newDeviceName = "";
     private string _sshTarget;
@@ -31,7 +30,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         RefreshCommand = new(RefreshAsync, () => !Busy);
         OpenEnrollmentCommand = new(OpenEnrollmentAsync, () => !Busy && _coordinator.HasRootKey);
         CloseEnrollmentCommand = new(CloseEnrollmentAsync, () => !Busy && _coordinator.HasRootKey);
-        ApproveCommand = new(ApproveAsync, () => !Busy && SelectedEnrollment is not null && _coordinator.HasRootKey);
         ApproveItemCommand = new(ApproveItemAsync, item => !Busy && item is not null && _coordinator.HasRootKey);
         RenameCommand = new(RenameAsync, () => !Busy && SelectedDevice is not null && !string.IsNullOrWhiteSpace(NewDeviceName));
         RevokeCommand = new(RevokeAsync, () => !Busy && SelectedDevice is not null && SelectedDevice.Status != "revoked");
@@ -47,7 +45,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public AsyncCommand RefreshCommand { get; }
     public AsyncCommand OpenEnrollmentCommand { get; }
     public AsyncCommand CloseEnrollmentCommand { get; }
-    public AsyncCommand ApproveCommand { get; }
     public AsyncCommand<PendingEnrollment> ApproveItemCommand { get; }
     public AsyncCommand RenameCommand { get; }
     public AsyncCommand RevokeCommand { get; }
@@ -59,15 +56,28 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     public bool Busy { get => _busy; private set { if (Set(ref _busy, value)) RaiseCommands(); } }
     public bool StatusIsError { get => _statusIsError; private set => Set(ref _statusIsError, value); }
-    public string StatusMessage { get => _statusMessage; private set => Set(ref _statusMessage, value); }
+    public string StatusMessage => Loc.Current.Pick(_status.Zh, _status.En);
+
+    private void SetStatus(string zh, string en) => Set(ref _status, (zh, en), nameof(StatusMessage));
+
+    public void ToggleLanguage()
+    {
+        Loc.Current.Toggle();
+        OnPropertyChanged(nameof(StatusMessage));
+        OnPropertyChanged(nameof(RootStatus));
+        OnPropertyChanged(nameof(ConnectionSummary));
+    }
+
     public bool IsRootReady => _coordinator.HasRootKey;
     public bool IsRootPending => _coordinator.HasPendingRoot;
     public string RootStatus => _coordinator.HasPendingRoot
-        ? "本机授权根：上次操作未完成，可安全重试"
-        : _coordinator.HasRootKey ? "本机授权根：已就绪" : "本机授权根：尚未初始化";
+        ? Loc.Current.Pick("本机授权根：上次操作未完成，可安全重试", "Root setup was interrupted. You can safely retry.")
+        : _coordinator.HasRootKey
+            ? Loc.Current.Pick("本机授权根：已就绪", "Local root key is ready")
+            : Loc.Current.Pick("本机授权根：尚未初始化", "Local root key is not initialized");
     public bool HasConnectionConfigured => !string.IsNullOrWhiteSpace(_coordinator.Settings.SshTarget);
     public string ConnectionSummary => !HasConnectionConfigured
-        ? "未配置 SSH 连接"
+        ? Loc.Current.Pick("未配置 SSH 连接", "SSH not configured")
         : _coordinator.Settings.SshPort == AuthoritySettings.DefaultSshPort
             ? _coordinator.Settings.SshTarget
             : $"{_coordinator.Settings.SshTarget}:{_coordinator.Settings.SshPort}";
@@ -94,7 +104,6 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string SshPortText { get => _sshPortText; set => Set(ref _sshPortText, value); }
     public string RemoteAdminPath { get => _remoteAdminPath; set => Set(ref _remoteAdminPath, value); }
     public string NewDeviceName { get => _newDeviceName; set { if (Set(ref _newDeviceName, value)) RenameCommand.RaiseCanExecuteChanged(); } }
-    public PendingEnrollment? SelectedEnrollment { get => _selectedEnrollment; set { if (Set(ref _selectedEnrollment, value)) ApproveCommand.RaiseCanExecuteChanged(); } }
     public AuthorizedDevice? SelectedDevice
     {
         get => _selectedDevice;
@@ -116,7 +125,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (string.IsNullOrWhiteSpace(text)) return AuthoritySettings.DefaultSshPort;
         if (int.TryParse(text.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port is >= 1 and <= 65535)
             return port;
-        throw new AuthorityException("SSH 端口无效，请输入 1 到 65535 之间的整数。");
+        throw new AuthorityException("SSH 端口无效，请输入 1 到 65535 之间的整数。", "Enter an SSH port between 1 and 65535.");
     }
 
     public Task InitializeViewAsync()
@@ -125,59 +134,52 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         {
             SelectedTabIndex = 2;
             StatusIsError = false;
-            StatusMessage = "请先在“设置”页填写 SSH 连接地址并保存";
+            SetStatus("请先在“设置”页填写 SSH 连接地址并保存", "Enter and save an SSH address under Connection & Root Key.");
             return Task.CompletedTask;
         }
         return RefreshAsync();
     }
 
-    private async Task RefreshAsync()
-    {
-        await RunAsync(async () =>
-        {
-            var pendingTask = _coordinator.ListEnrollmentsAsync(_lifetime.Token);
-            var devicesTask = _coordinator.ListDevicesAsync(_lifetime.Token);
-            await Task.WhenAll(pendingTask, devicesTask);
-            Replace(PendingEnrollments, await pendingTask);
-            Replace(Devices, await devicesTask);
-            RaiseCollectionState();
-        }, "列表已刷新");
-    }
-
-    private Task ApproveAsync() => SelectedEnrollment is null ? Task.CompletedTask : ApproveItemAsync(SelectedEnrollment);
+    private Task RefreshAsync() => RunAsync(ReloadListsAsync, "列表已刷新", "Lists refreshed");
 
     private async Task ApproveItemAsync(PendingEnrollment enrollment)
     {
-        if (!_confirm($"请逐项核对新设备显示的信息：\n\n设备名称：{enrollment.DeviceName}\n核对码：{enrollment.ComparisonCodeDisplay}\n申请编号：{enrollment.EnrollmentId}\n设备 ID：{enrollment.DeviceId}\n公钥 SHA-256：{enrollment.PublicKeyFingerprint}\n\n全部一致后才批准。")) return;
-        await RunAsync(async () => { await _coordinator.ApproveAsync(enrollment, _lifetime.Token); await ReloadListsAsync(); }, "设备已批准");
+        if (!_confirm(Loc.Current.Pick(
+            $"请逐项核对新设备显示的信息：\n\n设备名称：{enrollment.DeviceName}\n核对码：{enrollment.ComparisonCodeDisplay}\n申请编号：{enrollment.EnrollmentId}\n设备 ID：{enrollment.DeviceId}\n公钥 SHA-256：{enrollment.PublicKeyFingerprint}\n\n全部一致后才批准。",
+            $"Compare these details with those shown on the new device:\n\nDevice name: {enrollment.DeviceName}\nVerification code: {enrollment.ComparisonCodeDisplay}\nRequest ID: {enrollment.EnrollmentId}\nDevice ID: {enrollment.DeviceId}\nPublic key SHA-256: {enrollment.PublicKeyFingerprint}\n\nApprove only if every detail matches."))) return;
+        await RunAsync(async () => { await _coordinator.ApproveAsync(enrollment, _lifetime.Token); await ReloadListsAsync(); }, "设备已批准", "Device approved");
     }
 
     private Task OpenEnrollmentAsync() => RunAsync(
         () => _coordinator.OpenEnrollmentAsync(_lifetime.Token),
-        "新设备注册已开放十分钟");
+        "新设备注册已开放十分钟", "Enrollment is open for 10 minutes");
 
     private Task CloseEnrollmentAsync() => RunAsync(
         () => _coordinator.CloseEnrollmentAsync(_lifetime.Token),
-        "新设备注册已关闭");
+        "新设备注册已关闭", "Enrollment closed");
 
     private async Task RenameAsync()
     {
         var selected = SelectedDevice;
         if (selected is null) return;
-        await RunAsync(async () => { await _coordinator.RenameAsync(selected, NewDeviceName, _lifetime.Token); await ReloadListsAsync(); }, "设备已改名");
+        await RunAsync(async () => { await _coordinator.RenameAsync(selected, NewDeviceName, _lifetime.Token); await ReloadListsAsync(); }, "设备已改名", "Device renamed");
     }
 
     private async Task RevokeAsync()
     {
         var selected = SelectedDevice;
-        if (selected is null || !_confirm($"撤销设备“{selected.DeviceName}”？\n\n该设备会立即失去座位，相关传输也会被删除。")) return;
-        await RunAsync(async () => { await _coordinator.RevokeAsync(selected, _lifetime.Token); await ReloadListsAsync(); }, "设备已撤销");
+        if (selected is null || !_confirm(Loc.Current.Pick(
+            $"撤销设备“{selected.DeviceName}”？\n\n该设备会立即失去座位，相关传输也会被删除。",
+            $"Revoke access for “{selected.DeviceName}”?\n\nThe device will immediately lose its server slot. All associated transfers will be deleted."))) return;
+        await RunAsync(async () => { await _coordinator.RevokeAsync(selected, _lifetime.Token); await ReloadListsAsync(); }, "设备已撤销", "Device access revoked");
     }
 
     private async Task DeleteAsync()
     {
         var selected = SelectedDevice;
-        if (selected?.Status != "revoked" || !_confirm($"永久删除设备“{selected.DeviceName}”？\n\n服务器将删除该设备的授权、申请、会话及残留传输数据，列表中也不再保留它。此操作不可恢复；再次使用需要重新申请授权。")) return;
+        if (selected?.Status != "revoked" || !_confirm(Loc.Current.Pick(
+            $"永久删除设备“{selected.DeviceName}”？\n\n服务器将删除该设备的授权、申请、会话及残留传输数据，列表中也不再保留它。此操作不可恢复；再次使用需要重新申请授权。",
+            $"Permanently delete “{selected.DeviceName}”?\n\nThe server will delete its authorization, requests, sessions and remaining transfer data, and remove it from this list. This cannot be undone. The device must request authorization again."))) return;
         await RunAsync(async () =>
         {
             await _coordinator.DeleteAsync(selected, _lifetime.Token);
@@ -185,31 +187,35 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
             SelectedDevice = null;
             RaiseCollectionState();
             await ReloadListsAsync();
-        }, "设备及服务器相关记录已永久删除");
+        }, "设备及服务器相关记录已永久删除", "Device and associated server records permanently deleted");
     }
 
     private Task SaveSettingsAsync() => RunAsync(() =>
     {
         SaveConnectionFromInputs();
         return Task.CompletedTask;
-    }, "连接设置已保存");
+    }, "连接设置已保存", "Connection settings saved");
 
     private async Task InitializeRootAsync()
     {
-        if (!_confirm("初始化唯一授权根？\n\n私钥会生成在当前 Windows 用户的 CNG 中，且不可导出。")) return;
-        await RunAsync(async () => { SaveConnectionFromInputs(); await _coordinator.InitializeAsync(_lifetime.Token); RaiseRootState(); }, "授权根已初始化");
+        if (!_confirm(Loc.Current.Pick(
+            "初始化唯一授权根？\n\n私钥会生成在当前 Windows 用户的 CNG 中，且不可导出。",
+            "Initialize the sole root key?\n\nWindows CNG will generate a non-exportable private key for the current Windows user."))) return;
+        await RunAsync(async () => { SaveConnectionFromInputs(); await _coordinator.InitializeAsync(_lifetime.Token); RaiseRootState(); }, "授权根已初始化", "Root key initialized");
     }
 
     private async Task ResetRootAsync()
     {
-        if (!_confirm("通过 SSH 全量重置授权根？\n\n不需要旧授权根。全部旧设备会失效，现有任务会被删除，设备必须逐台重新授权。")) return;
+        if (!_confirm(Loc.Current.Pick(
+            "通过 SSH 全量重置授权根？\n\n不需要旧授权根。全部旧设备会失效，现有任务会被删除，设备必须逐台重新授权。",
+            "Fully reset the root key over SSH?\n\nThe old key is not required. All devices will lose access and all existing tasks will be deleted. Each device must be authorized again."))) return;
         await RunAsync(async () =>
         {
             SaveConnectionFromInputs();
             await _coordinator.ResetAsync(_lifetime.Token);
             await ReloadListsAsync();
             RaiseRootState();
-        }, "授权根已重置，全部旧设备授权已清除");
+        }, "授权根已重置，全部旧设备授权已清除", "Root key reset. All previous device authorizations have been cleared.");
     }
 
     private void SaveConnectionFromInputs()
@@ -233,15 +239,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         RaiseCollectionState();
     }
 
-    private async Task RunAsync(Func<Task> operation, string success)
+    private async Task RunAsync(Func<Task> operation, string successZh, string successEn)
     {
         Busy = true;
         StatusIsError = false;
-        StatusMessage = "正在处理…";
-        try { await operation(); StatusMessage = success; }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { StatusMessage = "操作已取消"; }
-        catch (AuthorityException exception) { StatusIsError = true; StatusMessage = exception.Message; }
-        catch (Exception exception) { StatusIsError = true; StatusMessage = "操作失败：" + exception.Message; }
+        SetStatus("正在处理…", "Working…");
+        try { await operation(); SetStatus(successZh, successEn); }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { SetStatus("操作已取消", "Operation canceled"); }
+        catch (AuthorityException exception) { StatusIsError = true; SetStatus(exception.Message, exception.EnglishMessage); }
+        catch (Exception exception) { StatusIsError = true; SetStatus("操作失败：" + exception.Message, "Operation failed: " + exception.Message); }
         finally { Busy = false; RaiseRootState(); }
     }
 
@@ -277,7 +283,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private void RaiseCommands()
     {
         RefreshCommand.RaiseCanExecuteChanged(); OpenEnrollmentCommand.RaiseCanExecuteChanged(); CloseEnrollmentCommand.RaiseCanExecuteChanged();
-        ApproveCommand.RaiseCanExecuteChanged(); ApproveItemCommand.RaiseCanExecuteChanged(); RenameCommand.RaiseCanExecuteChanged();
+        ApproveItemCommand.RaiseCanExecuteChanged(); RenameCommand.RaiseCanExecuteChanged();
         RevokeCommand.RaiseCanExecuteChanged(); DeleteCommand.RaiseCanExecuteChanged();
         SaveSettingsCommand.RaiseCanExecuteChanged(); InitializeRootCommand.RaiseCanExecuteChanged(); ResetRootCommand.RaiseCanExecuteChanged();
     }

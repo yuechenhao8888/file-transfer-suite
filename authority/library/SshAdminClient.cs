@@ -79,8 +79,8 @@ public sealed class SshAdminClient
 
         cancellationToken.ThrowIfCancellationRequested();
         using var process = new Process { StartInfo = start };
-        try { if (!process.Start()) throw new AuthorityException("无法启动系统 SSH。"); }
-        catch (System.ComponentModel.Win32Exception exception) { throw new AuthorityException("找不到 Windows 系统 ssh.exe。", exception); }
+        try { if (!process.Start()) throw new AuthorityException("无法启动系统 SSH。", "Cannot start Windows OpenSSH."); }
+        catch (System.ComponentModel.Win32Exception exception) { throw new AuthorityException("找不到 Windows 系统 ssh.exe。", "Windows ssh.exe was not found.", exception); }
 
         void StopProcess()
         {
@@ -99,20 +99,20 @@ public sealed class SshAdminClient
             StopProcess();
             await process.WaitForExitAsync().ConfigureAwait(false);
             cancellationToken.ThrowIfCancellationRequested();
-            throw new AuthorityException("SSH 操作超时。");
+            throw new AuthorityException("SSH 操作超时。", "The SSH operation timed out.");
         }
         cancellationToken.ThrowIfCancellationRequested();
         var output = (await outputTask).Trim();
         var error = (await errorTask).Trim();
-        if (process.ExitCode == 64 && arguments.Count >= 2 && arguments[0] == "device" && arguments[1] == "delete") throw new AuthorityException("服务器管理程序尚不支持永久删除，请先更新 server-transfer-admin。");
-        if (process.ExitCode != 0) throw new AuthorityException(MapSshError(error));
+        if (process.ExitCode == 64 && arguments.Count >= 2 && arguments[0] == "device" && arguments[1] == "delete") throw new AuthorityException("服务器管理程序尚不支持永久删除，请先更新 server-transfer-admin。", "Update server-transfer-admin to enable permanent deletion.");
+        if (process.ExitCode != 0) throw MapSshError(error);
         return new(output, error, process.ExitCode);
     }
 
     private static T Deserialize<T>(string json)
     {
         try { return JsonSerializer.Deserialize<T>(json, JsonOptions) ?? throw new JsonException(); }
-        catch (JsonException exception) { throw new AuthorityException("服务器管理程序返回了无效数据。", exception); }
+        catch (JsonException exception) { throw new AuthorityException("服务器管理程序返回了无效数据。", "The remote admin tool returned invalid data.", exception); }
     }
 
     private static string Binary(byte[] value) => "base64:" + Base64Url.Encode(value);
@@ -120,18 +120,20 @@ public sealed class SshAdminClient
     private static string Token(string value)
     {
         if (string.IsNullOrEmpty(value) || value.StartsWith('-') || value.Any(character => !(char.IsLetterOrDigit(character) || character is '/' or '.' or '-' or '_' or ':' or '@')))
-            throw new AuthorityException("管理命令包含无效参数。");
+            throw new AuthorityException("管理命令包含无效参数。", "The admin command contains an invalid argument.");
         return value;
     }
 
-    private static string MapSshError(string error)
+    private static AuthorityException MapSshError(string error)
     {
-        if (error.Contains("DEVICE_NOT_REVOKED", StringComparison.Ordinal)) return "请先撤销设备，再执行永久删除。";
-        if (error.Contains("Permission denied", StringComparison.OrdinalIgnoreCase)) return "SSH 身份验证失败。";
-        if (error.Contains("Host key verification failed", StringComparison.OrdinalIgnoreCase)) return "SSH 主机密钥尚未确认或已经变化。";
-        if (error.Contains("Connection refused", StringComparison.OrdinalIgnoreCase)) return "服务器拒绝了 SSH 连接。";
-        if (error.Contains("timed out", StringComparison.OrdinalIgnoreCase)) return "无法连接服务器 SSH。";
+        if (error.Contains("DEVICE_NOT_REVOKED", StringComparison.Ordinal)) return new("请先撤销设备，再执行永久删除。", "Revoke access before permanently deleting the device.");
+        if (error.Contains("Permission denied", StringComparison.OrdinalIgnoreCase)) return new("SSH 身份验证失败。", "SSH authentication failed.");
+        if (error.Contains("Host key verification failed", StringComparison.OrdinalIgnoreCase)) return new("SSH 主机密钥尚未确认或已经变化。", "The SSH host key is unverified or has changed.");
+        if (error.Contains("Connection refused", StringComparison.OrdinalIgnoreCase)) return new("服务器拒绝了 SSH 连接。", "The server refused the SSH connection.");
+        if (error.Contains("timed out", StringComparison.OrdinalIgnoreCase)) return new("无法连接服务器 SSH。", "Cannot connect to the server over SSH.");
         var firstLine = error.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
-        return string.IsNullOrWhiteSpace(firstLine) ? "服务器管理操作失败。" : $"服务器管理操作失败：{firstLine}";
+        return string.IsNullOrWhiteSpace(firstLine)
+            ? new("服务器管理操作失败。", "Server operation failed.")
+            : new($"服务器管理操作失败：{firstLine}", $"Server operation failed: {firstLine}");
     }
 }
