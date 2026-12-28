@@ -9,6 +9,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 {
     private readonly AuthorityCoordinator _coordinator;
     private readonly Func<string, bool> _confirm;
+    private readonly Func<string, bool>? _copyText;
     private readonly CancellationTokenSource _lifetime = new();
     private bool _busy;
     private bool _statusIsError;
@@ -19,11 +20,14 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     private string _sshTarget;
     private string _sshPortText;
     private string _remoteAdminPath;
+    private string _clientServerUrl = "";
+    private string _clientServerFingerprint = "";
 
-    public MainViewModel(AuthorityCoordinator coordinator, Func<string, bool> confirm)
+    public MainViewModel(AuthorityCoordinator coordinator, Func<string, bool> confirm, Func<string, bool>? copyText = null)
     {
         _coordinator = coordinator;
         _confirm = confirm;
+        _copyText = copyText;
         _sshTarget = coordinator.Settings.SshTarget;
         _sshPortText = coordinator.Settings.SshPort.ToString(CultureInfo.InvariantCulture);
         _remoteAdminPath = coordinator.Settings.RemoteAdminPath;
@@ -38,6 +42,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         InitializeRootCommand = new(InitializeRootAsync, () => !Busy && !_coordinator.HasRootKey);
         ResetRootCommand = new(ResetRootAsync, () => !Busy);
         GoToSettingsCommand = new(() => SelectedTabIndex = 2);
+        CopyServerUrlCommand = new(() => CopyValue(ClientServerUrl, "已复制服务器地址", "Server address copied"), () => !string.IsNullOrWhiteSpace(ClientServerUrl));
+        CopyFingerprintCommand = new(() => CopyValue(ClientServerFingerprint, "已复制证书指纹", "Certificate fingerprint copied"), () => !string.IsNullOrWhiteSpace(ClientServerFingerprint));
     }
 
     public ObservableCollection<PendingEnrollment> PendingEnrollments { get; } = [];
@@ -53,6 +59,8 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public AsyncCommand InitializeRootCommand { get; }
     public AsyncCommand ResetRootCommand { get; }
     public RelayCommand GoToSettingsCommand { get; }
+    public RelayCommand CopyServerUrlCommand { get; }
+    public RelayCommand CopyFingerprintCommand { get; }
 
     public bool Busy { get => _busy; private set { if (Set(ref _busy, value)) RaiseCommands(); } }
     public bool StatusIsError { get => _statusIsError; private set => Set(ref _statusIsError, value); }
@@ -103,6 +111,9 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     public string SshTarget { get => _sshTarget; set => Set(ref _sshTarget, value); }
     public string SshPortText { get => _sshPortText; set => Set(ref _sshPortText, value); }
     public string RemoteAdminPath { get => _remoteAdminPath; set => Set(ref _remoteAdminPath, value); }
+    public string ClientServerUrl { get => _clientServerUrl; private set => Set(ref _clientServerUrl, value); }
+    public string ClientServerFingerprint { get => _clientServerFingerprint; private set => Set(ref _clientServerFingerprint, value); }
+    public bool HasClientConnectionInfo => !string.IsNullOrWhiteSpace(ClientServerUrl) && !string.IsNullOrWhiteSpace(ClientServerFingerprint);
     public string NewDeviceName { get => _newDeviceName; set { if (Set(ref _newDeviceName, value)) RenameCommand.RaiseCanExecuteChanged(); } }
     public AuthorizedDevice? SelectedDevice
     {
@@ -201,7 +212,7 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
         if (!_confirm(Loc.Current.Pick(
             "初始化唯一授权根？\n\n私钥会生成在当前 Windows 用户的 CNG 中，且不可导出。",
             "Initialize the sole root key?\n\nWindows CNG will generate a non-exportable private key for the current Windows user."))) return;
-        await RunAsync(async () => { SaveConnectionFromInputs(); await _coordinator.InitializeAsync(_lifetime.Token); RaiseRootState(); }, "授权根已初始化", "Root key initialized");
+        await RunAsync(async () => { SaveConnectionFromInputs(); await _coordinator.InitializeAsync(_lifetime.Token); await TryLoadClientInfoAsync(); RaiseRootState(); }, "授权根已初始化", "Root key initialized");
     }
 
     private async Task ResetRootAsync()
@@ -220,11 +231,15 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
 
     private void SaveConnectionFromInputs()
     {
+        var previousTarget = _coordinator.Settings.SshTarget;
+        var previousPort = _coordinator.Settings.SshPort;
         var port = ParsePort(SshPortText);
         _coordinator.SaveConnection(SshTarget, port, RemoteAdminPath);
         SshTarget = _coordinator.Settings.SshTarget;
         SshPortText = _coordinator.Settings.SshPort.ToString(CultureInfo.InvariantCulture);
         RemoteAdminPath = _coordinator.Settings.RemoteAdminPath;
+        if (!string.Equals(previousTarget, SshTarget, StringComparison.Ordinal) || previousPort != port)
+            SetClientConnectionInfo(null);
         OnPropertyChanged(nameof(HasConnectionConfigured));
         OnPropertyChanged(nameof(ConnectionSummary));
     }
@@ -233,10 +248,40 @@ public sealed class MainViewModel : INotifyPropertyChanged, IDisposable
     {
         var pendingTask = _coordinator.ListEnrollmentsAsync(_lifetime.Token);
         var devicesTask = _coordinator.ListDevicesAsync(_lifetime.Token);
-        await Task.WhenAll(pendingTask, devicesTask);
+        var clientInfoTask = TryLoadClientInfoAsync();
+        await Task.WhenAll(pendingTask, devicesTask, clientInfoTask);
         Replace(PendingEnrollments, await pendingTask);
         Replace(Devices, await devicesTask);
         RaiseCollectionState();
+    }
+
+    private async Task TryLoadClientInfoAsync()
+    {
+        try
+        {
+            var info = await _coordinator.GetClientConnectionInfoAsync(_lifetime.Token);
+            SetClientConnectionInfo(info);
+        }
+        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch { SetClientConnectionInfo(null); }
+    }
+
+    private void SetClientConnectionInfo(ClientConnectionInfo? info)
+    {
+        ClientServerUrl = info?.ServerUrl ?? "";
+        ClientServerFingerprint = info?.ServerSpkiSha256 ?? "";
+        OnPropertyChanged(nameof(HasClientConnectionInfo));
+        CopyServerUrlCommand.RaiseCanExecuteChanged();
+        CopyFingerprintCommand.RaiseCanExecuteChanged();
+    }
+
+    private void CopyValue(string value, string successZh, string successEn)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return;
+        var copied = _copyText?.Invoke(value) ?? false;
+        StatusIsError = !copied;
+        if (copied) SetStatus(successZh, successEn);
+        else SetStatus("复制失败，请手动选中复制", "Copy failed. Select and copy the text manually.");
     }
 
     private async Task RunAsync(Func<Task> operation, string successZh, string successEn)

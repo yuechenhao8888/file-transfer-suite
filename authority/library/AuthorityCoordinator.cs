@@ -47,6 +47,7 @@ public sealed class AuthorityCoordinator(
 
     public Task<IReadOnlyList<PendingEnrollment>> ListEnrollmentsAsync(CancellationToken cancellationToken) => ssh.ListEnrollmentsAsync(Settings, cancellationToken);
     public Task<IReadOnlyList<AuthorizedDevice>> ListDevicesAsync(CancellationToken cancellationToken) => ssh.ListDevicesAsync(Settings, cancellationToken);
+    public Task<ClientConnectionInfo> GetClientConnectionInfoAsync(CancellationToken cancellationToken) => ssh.GetClientConnectionInfoAsync(Settings, cancellationToken);
     public Task OpenEnrollmentAsync(CancellationToken cancellationToken) => ssh.OpenEnrollmentAsync(Settings, cancellationToken);
     public Task CloseEnrollmentAsync(CancellationToken cancellationToken) => ssh.CloseEnrollmentAsync(Settings, cancellationToken);
 

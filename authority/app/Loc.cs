@@ -64,4 +64,10 @@ public sealed class Loc : INotifyPropertyChanged
     public string RootHelp => Pick("根私钥生成在当前 Windows 用户的 CNG 密钥库中且不可导出；SSH 认证由系统 ssh.exe 处理。全量重置仅需可用 SSH 连接，无需旧授权根，但会使全部旧设备失效。", "Windows CNG generates a non-exportable root private key for the current user. Windows ssh.exe handles authentication. A full reset requires only SSH access and revokes all existing devices, even without the old root key.");
     public string InitializeRoot => Pick("初始化授权根", "Initialize Root");
     public string ResetRoot => Pick("全量重置（SSH）", "Full Reset (SSH)");
+    public string ClientConfig => Pick("客户端连接信息", "Client Connection Details");
+    public string ClientConfigHint => Pick("在 Windows 或 Android 客户端的「设置 → 服务器」中填写以下两项", "Enter these details under Settings → Server on your Windows or Android client.");
+    public string ServerUrl => Pick("服务器地址", "Server URL");
+    public string ServerFingerprint => Pick("证书指纹", "Fingerprint");
+    public string Copy => Pick("复制", "Copy");
+    public string ClientInfoMissing => Pick("保存 SSH 连接并点击右上角「刷新」后，此处会自动显示客户端需填写的服务器地址和证书指纹。", "Save SSH settings and click Refresh to load the server URL and certificate fingerprint for clients.");
 }

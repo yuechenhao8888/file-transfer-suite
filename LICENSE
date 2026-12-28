@@ -1,0 +1,46 @@
+File Transfer License (Source-Available)
+Copyright (c) 2026 TTT Lab. All Rights Reserved.
+
+1. Permitted Uses
+   Any individual or organization is granted a non-exclusive, revocable,
+   royalty-free right to:
+   (a) view, read, and independently audit the source code in this repository;
+   (b) download official release binaries or build from source solely to deploy
+       and run the software (clients, server, and authority console) on devices
+       or servers you own or are authorized to operate, for personal use or
+       internal organizational use.
+
+2. Prohibited Uses
+   Without prior written permission from TTT Lab, you may NOT:
+   (a) sell, resell, rent, lease, sublicense, or otherwise commercialize the
+       source code, binaries, or any derivative thereof;
+   (b) offer this software or any modified version as a hosted, managed, or
+       paid relay service to third parties;
+   (c) redistribute, repackage, rebrand, or publish copies or modified versions
+       of the source code or release binaries to the public or third parties;
+   (d) remove, obscure, or alter any copyright notices or this license.
+
+3. Reservation of Rights
+   This software is source-available, not open-source under an OSI-approved
+   license. All rights not expressly granted herein are reserved by TTT Lab.
+
+4. Disclaimer of Warranty & Limitation of Liability
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+   IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+   FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT. IN NO EVENT SHALL
+   TTT LAB BE LIABLE FOR ANY CLAIM, DAMAGES, SERVER/BANDWIDTH COSTS, DATA LOSS,
+   OR OTHER LIABILITY ARISING FROM THE USE OF THIS SOFTWARE.
+
+-------------------------------------------------------------------------------
+
+中文参考说明（如与英文原文存在歧义，以英文原文为准）：
+版权所有 (c) 2026 TTT Lab。保留所有权利。
+
+1. 允许范围：任何个人或组织均可免费查看、阅读及独立审计本仓库源代码，并可下载官方
+   发布版本或自行编译，用于在自有或获授权的设备及服务器上部署运行本套件（含客户端、
+   服务端与授权台，限于个人使用及组织内部自用）。
+2. 禁止行为：未经 TTT Lab 事先书面许可，严禁出售、转卖、出租、转授权、以任何形式
+   商用或对外提供付费/托管中转服务，严禁对外二次分发、改名发布或公开传播修改版本，
+   亦不得删除或篡改版权及本许可声明。
+3. 免责声明：本软件按“现状”提供，不附带任何明示或暗示担保；因使用本软件产生的
+   服务器流量费用、数据损失或其他一切后果，TTT Lab 不承担任何责任。

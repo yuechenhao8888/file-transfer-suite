@@ -35,6 +35,8 @@ public sealed record SignedDeviceCertificate(byte[] Certificate, byte[] RootSign
 
 public sealed record SshResult(string StandardOutput, string StandardError, int ExitCode);
 
+public sealed record ClientConnectionInfo(string ServerUrl, string ServerSpkiSha256);
+
 public sealed class AuthorityException(string message, string englishMessage, Exception? innerException = null) : Exception(message, innerException)
 {
     public string EnglishMessage { get; } = englishMessage;

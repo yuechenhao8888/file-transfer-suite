@@ -1,7 +1,11 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace ServerTransfer.Authority;
 
@@ -49,6 +53,42 @@ public sealed class SshAdminClient
     public async Task DeleteAsync(AuthoritySettings settings, string deviceId, CancellationToken cancellationToken) =>
         _ = await ExecuteAsync(settings, ["device", "delete", Token(deviceId)], cancellationToken);
 
+    public async Task<ClientConnectionInfo> GetClientConnectionInfoAsync(AuthoritySettings settings, CancellationToken cancellationToken)
+    {
+        const string remoteCommand = "cat /etc/file-transfer/server.crt && printf '\\n---FT-UNIT---\\n' && (cat /etc/systemd/system/file-transfer.service 2>/dev/null || true)";
+        var result = await ExecuteRawAsync(settings, remoteCommand, cancellationToken);
+        return ParseClientConnectionInfo(result.StandardOutput, settings.SshTarget);
+    }
+
+    public static ClientConnectionInfo ParseClientConnectionInfo(string output, string sshTarget)
+    {
+        const string marker = "---FT-UNIT---";
+        var markerIndex = output.IndexOf(marker, StringComparison.Ordinal);
+        var certSection = markerIndex >= 0 ? output[..markerIndex] : output;
+        var unitSection = markerIndex >= 0 ? output[(markerIndex + marker.Length)..] : "";
+
+        const string beginTag = "-----BEGIN CERTIFICATE-----";
+        const string endTag = "-----END CERTIFICATE-----";
+        var beginIndex = certSection.IndexOf(beginTag, StringComparison.Ordinal);
+        var endIndex = beginIndex >= 0 ? certSection.IndexOf(endTag, beginIndex, StringComparison.Ordinal) : -1;
+        if (beginIndex < 0 || endIndex < 0)
+            throw new AuthorityException("服务器未返回有效的 TLS 证书。", "The server did not return a valid TLS certificate.");
+
+        var pem = certSection[beginIndex..(endIndex + endTag.Length)];
+        X509Certificate2 certificate;
+        try { certificate = X509Certificate2.CreateFromPem(pem); }
+        catch (CryptographicException exception) { throw new AuthorityException("服务器 TLS 证书格式无效。", "The server TLS certificate is invalid.", exception); }
+
+        using (certificate)
+        {
+            var spki = certificate.PublicKey.ExportSubjectPublicKeyInfo();
+            var fingerprint = Convert.ToBase64String(SHA256.HashData(spki));
+            var host = ExtractHost(certificate, sshTarget);
+            var port = ExtractPort(unitSection);
+            return new($"https://{host}:{port}", fingerprint);
+        }
+    }
+
     public static IReadOnlyList<string> BuildArguments(AuthoritySettings settings, IReadOnlyList<string> arguments)
     {
         AuthoritySettingsStore.ValidateConnection(settings.SshTarget, settings.SshPort, settings.RemoteAdminPath);
@@ -67,6 +107,27 @@ public sealed class SshAdminClient
 
     private async Task<SshResult> ExecuteAsync(AuthoritySettings settings, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
     {
+        var args = BuildArguments(settings, arguments);
+        return await RunSshAsync(args, arguments, cancellationToken);
+    }
+
+    private async Task<SshResult> ExecuteRawAsync(AuthoritySettings settings, string remoteCommand, CancellationToken cancellationToken)
+    {
+        AuthoritySettingsStore.ValidateConnection(settings.SshTarget, settings.SshPort, settings.RemoteAdminPath);
+        string[] args =
+        [
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=10",
+            "-p", settings.SshPort.ToString(CultureInfo.InvariantCulture),
+            "--",
+            settings.SshTarget,
+            remoteCommand
+        ];
+        return await RunSshAsync(args, [], cancellationToken);
+    }
+
+    private async Task<SshResult> RunSshAsync(IReadOnlyList<string> sshArguments, IReadOnlyList<string> adminArguments, CancellationToken cancellationToken)
+    {
         var start = new ProcessStartInfo
         {
             FileName = "ssh.exe",
@@ -75,7 +136,7 @@ public sealed class SshAdminClient
             RedirectStandardError = true,
             CreateNoWindow = true
         };
-        foreach (var argument in BuildArguments(settings, arguments)) start.ArgumentList.Add(argument);
+        foreach (var argument in sshArguments) start.ArgumentList.Add(argument);
 
         cancellationToken.ThrowIfCancellationRequested();
         using var process = new Process { StartInfo = start };
@@ -104,9 +165,38 @@ public sealed class SshAdminClient
         cancellationToken.ThrowIfCancellationRequested();
         var output = (await outputTask).Trim();
         var error = (await errorTask).Trim();
-        if (process.ExitCode == 64 && arguments.Count >= 2 && arguments[0] == "device" && arguments[1] == "delete") throw new AuthorityException("服务器管理程序尚不支持永久删除，请先更新 server-transfer-admin。", "Update server-transfer-admin to enable permanent deletion.");
+        if (process.ExitCode == 64 && adminArguments.Count >= 2 && adminArguments[0] == "device" && adminArguments[1] == "delete") throw new AuthorityException("服务器管理程序尚不支持永久删除，请先更新 server-transfer-admin。", "Update server-transfer-admin to enable permanent deletion.");
         if (process.ExitCode != 0) throw MapSshError(error);
         return new(output, error, process.ExitCode);
+    }
+
+    private static string ExtractHost(X509Certificate2 certificate, string sshTarget)
+    {
+        var san = certificate.Extensions.OfType<X509SubjectAlternativeNameExtension>().FirstOrDefault();
+        if (san is not null)
+        {
+            foreach (var dns in san.EnumerateDnsNames())
+            {
+                if (!string.IsNullOrWhiteSpace(dns)) return dns.Trim();
+            }
+            foreach (var ip in san.EnumerateIPAddresses())
+            {
+                return ip.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{ip}]" : ip.ToString();
+            }
+        }
+        var at = sshTarget.LastIndexOf('@');
+        var fallback = (at >= 0 ? sshTarget[(at + 1)..] : sshTarget).Trim();
+        if (string.IsNullOrWhiteSpace(fallback))
+            throw new AuthorityException("无法确定服务器地址。", "Cannot determine the server address.");
+        return fallback;
+    }
+
+    private static int ExtractPort(string unitSection)
+    {
+        var match = Regex.Match(unitSection, @"ASPNETCORE_URLS=https://(?:\[[^\]]+\]|[^:\s;]+):(\d{1,5})");
+        if (match.Success && int.TryParse(match.Groups[1].Value, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port is >= 1 and <= 65535)
+            return port;
+        return 8443;
     }
 
     private static T Deserialize<T>(string json)

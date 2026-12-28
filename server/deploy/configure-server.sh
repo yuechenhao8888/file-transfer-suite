@@ -106,13 +106,14 @@ echo "SPKI SHA-256 (Base64): ${SPKI_PIN}"
 cat > /etc/systemd/system/file-transfer-firewall.service <<UNIT
 [Unit]
 Description=Private file transfer connection limits
+After=ufw.service netfilter-persistent.service
 Before=file-transfer.service
 
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-ExecStart=/usr/sbin/iptables -I INPUT 1 -p tcp --syn --dport ${SERVER_PORT} -m connlimit --connlimit-above 12 --connlimit-mask 32 -j DROP
-ExecStart=/usr/sbin/iptables -I INPUT 1 -p tcp --syn --dport ${SERVER_PORT} -m hashlimit --hashlimit-above 60/minute --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name ft${SERVER_PORT} -j DROP
+ExecStart=/bin/sh -c '/usr/sbin/iptables -C INPUT -p tcp --syn --dport ${SERVER_PORT} -m connlimit --connlimit-above 12 --connlimit-mask 32 -j DROP 2>/dev/null || /usr/sbin/iptables -I INPUT 1 -p tcp --syn --dport ${SERVER_PORT} -m connlimit --connlimit-above 12 --connlimit-mask 32 -j DROP'
+ExecStart=/bin/sh -c '/usr/sbin/iptables -C INPUT -p tcp --syn --dport ${SERVER_PORT} -m hashlimit --hashlimit-above 60/minute --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name ft${SERVER_PORT} -j DROP 2>/dev/null || /usr/sbin/iptables -I INPUT 1 -p tcp --syn --dport ${SERVER_PORT} -m hashlimit --hashlimit-above 60/minute --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name ft${SERVER_PORT} -j DROP'
 ExecStop=-/usr/sbin/iptables -D INPUT -p tcp --syn --dport ${SERVER_PORT} -m hashlimit --hashlimit-above 60/minute --hashlimit-burst 30 --hashlimit-mode srcip --hashlimit-name ft${SERVER_PORT} -j DROP
 ExecStop=-/usr/sbin/iptables -D INPUT -p tcp --syn --dport ${SERVER_PORT} -m connlimit --connlimit-above 12 --connlimit-mask 32 -j DROP
 
